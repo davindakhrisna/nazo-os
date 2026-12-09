@@ -135,7 +135,10 @@ impl FrameAllocator {
         for entry in map {
             if entry.kind == MemoryRegionKind::Usable {
                 let aligned_base = align_up(entry.base, PAGE_SIZE);
-                let available = entry.base.saturating_add(entry.length).saturating_sub(aligned_base);
+                let available = entry
+                    .base
+                    .saturating_add(entry.length)
+                    .saturating_sub(aligned_base);
                 if available >= (bitmap_frames as u64) * PAGE_SIZE {
                     bitmap_phys = Some(aligned_base);
                     break;
@@ -329,9 +332,8 @@ impl AddressSpace {
         let pd_idx = ((virt >> 21) & 0x1FF) as usize;
         let pt_idx = ((virt >> 12) & 0x1FF) as usize;
 
-        let intermediate_flags = flags::PRESENT
-            | flags::WRITABLE
-            | (page_flags & flags::USER_ACCESSIBLE);
+        let intermediate_flags =
+            flags::PRESENT | flags::WRITABLE | (page_flags & flags::USER_ACCESSIBLE);
 
         unsafe {
             let pml4 = PageTable::from_phys(self.pml4_phys);

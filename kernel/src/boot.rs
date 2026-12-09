@@ -304,6 +304,10 @@ pub fn print_summary() {
     }
 
     for module in modules() {
-        println!("boot: module: {} ({} bytes)", module.path, module.data.len());
+        println!(
+            "boot: module: {} ({} bytes)",
+            module.path,
+            module.data.len()
+        );
     }
 }
