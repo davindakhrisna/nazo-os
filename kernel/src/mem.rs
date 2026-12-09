@@ -323,7 +323,7 @@ impl AddressSpace {
     /// Memetakan satu halaman virtual 4 KiB ke frame fisik tertentu.
     #[allow(dead_code)]
     pub fn map_page(&mut self, virt: u64, phys: u64, page_flags: u64) -> Result<(), &'static str> {
-        if virt % PAGE_SIZE != 0 || phys % PAGE_SIZE != 0 {
+        if !virt.is_multiple_of(PAGE_SIZE) || !phys.is_multiple_of(PAGE_SIZE) {
             return Err("alamat tidak aligned ke 4 KiB");
         }
 
