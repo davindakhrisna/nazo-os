@@ -4,7 +4,7 @@ use core::fmt::{self, Write};
 
 const COM1: u16 = 0x3f8;
 
-unsafe fn outb(port: u16, value: u8) {
+pub(crate) unsafe fn outb(port: u16, value: u8) {
     // Keamanan: pemanggil menjamin port valid; COM1 valid.
     unsafe {
         core::arch::asm!(
@@ -35,7 +35,7 @@ pub fn init() {
     unsafe {
         outb(COM1 + 1, 0x00); // tanpa interrupt
         outb(COM1 + 3, 0x80); // aktifkan DLAB
-        outb(COM1 + 0, 0x01); // divisor rendah: 115200 baud
+        outb(COM1, 0x01); // divisor rendah: 115200 baud
         outb(COM1 + 1, 0x00); // divisor tinggi
         outb(COM1 + 3, 0x03); // 8 bit, tanpa parity, satu stop bit
         outb(COM1 + 2, 0xc7); // aktifkan dan bersihkan FIFO
