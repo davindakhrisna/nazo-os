@@ -184,6 +184,7 @@ smoke() {
 
 	local expected=(
 		"nazo-os kernel v"
+		"gdt: loaded"
 		"boot: Limine base revision: ok"
 		"boot: requests honored: entry true, stack true"
 		"boot: module: /boot/nazo/init"
