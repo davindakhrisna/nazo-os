@@ -17,6 +17,7 @@ mod task;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start() -> ! {
     console::init();
+    boot::init();
     println!();
     println!("nazo-os kernel v{}", env!("CARGO_PKG_VERSION"));
     println!("----------------------------------------");

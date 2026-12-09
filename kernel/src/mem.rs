@@ -9,9 +9,10 @@ use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use limine::memmap::MEMMAP_USABLE;
-
-use crate::{boot, println};
+use crate::{
+    boot::{self, MemoryRegion, MemoryRegionKind},
+    println,
+};
 
 pub const PAGE_SIZE: u64 = 4096;
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
@@ -108,13 +109,13 @@ impl FrameAllocator {
 
     fn init_from_memmap(
         &mut self,
-        map: &[&limine::memmap::Entry],
+        map: &[MemoryRegion],
         hhdm: u64,
     ) -> Result<(u64, usize), &'static str> {
         // 1. Cari alamat fisik tertinggi dari region usable untuk menentukan ukuran bitmap.
         let mut max_phys: u64 = 0;
         for entry in map {
-            if entry.type_ == MEMMAP_USABLE {
+            if entry.kind == MemoryRegionKind::Usable {
                 let end = entry.base.saturating_add(entry.length);
                 if end > max_phys {
                     max_phys = end;
@@ -132,7 +133,7 @@ impl FrameAllocator {
         // 2. Cari region usable yang cukup besar untuk menampung bitmap.
         let mut bitmap_phys: Option<u64> = None;
         for entry in map {
-            if entry.type_ == MEMMAP_USABLE {
+            if entry.kind == MemoryRegionKind::Usable {
                 let aligned_base = align_up(entry.base, PAGE_SIZE);
                 let available = entry.base.saturating_add(entry.length).saturating_sub(aligned_base);
                 if available >= (bitmap_frames as u64) * PAGE_SIZE {
@@ -155,7 +156,7 @@ impl FrameAllocator {
 
         // 4. Bebaskan semua frame di dalam region MEMMAP_USABLE.
         for entry in map {
-            if entry.type_ != MEMMAP_USABLE {
+            if entry.kind != MemoryRegionKind::Usable {
                 continue;
             }
             let start = align_up(entry.base, PAGE_SIZE);
@@ -420,12 +421,7 @@ pub fn init() {
         return;
     };
 
-    let mut usable_bytes: u64 = 0;
-    for entry in map {
-        if entry.type_ == MEMMAP_USABLE {
-            usable_bytes = usable_bytes.saturating_add(entry.length);
-        }
-    }
+    let usable_bytes = boot::usable_ram_bytes();
 
     println!(
         "mem: {} KiB usable across {} regions",
