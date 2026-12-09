@@ -75,6 +75,8 @@ find_ovmf() {
 		"$qemu_share/edk2-x86_64-code.fd" \
 		/opt/homebrew/share/qemu/edk2-x86_64-code.fd \
 		/usr/share/OVMF/OVMF_CODE.fd \
+		/usr/share/OVMF/OVMF_CODE_4M.fd \
+		/usr/share/ovmf/OVMF_CODE.fd \
 		/usr/share/edk2/x64/OVMF_CODE.4m.fd \
 		/usr/share/qemu/edk2-x86_64-code.fd \
 		/usr/local/share/qemu/edk2-x86_64-code.fd; do
@@ -129,6 +131,93 @@ run_qemu() {
 	exec qemu-system-x86_64 "${qemu_args[@]}"
 }
 
+# Boot headless, tangkap serial ke smoke.log, lalu pastikan isinya sesuai
+# harapan. Dipakai CI dan bisa dijalankan lokal sebelum push.
+smoke() {
+	local ovmf log
+	if ! ovmf="$(find_ovmf)"; then
+		echo "error: OVMF firmware not found. Set OVMF_CODE to edk2-x86_64-code.fd." >&2
+		exit 1
+	fi
+
+	log="${SMOKE_LOG:-$ROOT/smoke.log}"
+	: >"$log"
+
+	echo "==> boot smoke test (timeout ${SMOKE_TIMEOUT:-40}s, log: $log)"
+	# Kernel menulis ke port 0xf4 lewat device isa-debug-exit setelah selesai
+	# boot, jadi QEMU keluar dengan status (0x10 << 1) | 1 = 33. Status lain
+	# berarti kernel panic, hang, atau tidak sampai akhir.
+	local limit="${SMOKE_TIMEOUT:-40}"
+	local qemu_args=(
+		-m 512M
+		-no-reboot
+		-display none
+		-serial "file:$log"
+		-device "isa-debug-exit,iobase=0xf4,iosize=0x04"
+		-drive "if=pflash,format=raw,readonly=on,file=$ovmf"
+		-drive "format=raw,file=fat:rw:esp"
+	)
+	local rc=0
+	set +e
+	if command -v timeout >/dev/null 2>&1; then
+		timeout --foreground "$limit" qemu-system-x86_64 "${qemu_args[@]}"
+		rc=$?
+	else
+		qemu-system-x86_64 "${qemu_args[@]}" &
+		local pid=$!
+		local waited=0
+		while kill -0 "$pid" 2>/dev/null && ((waited < limit)); do
+			sleep 1
+			waited=$((waited + 1))
+		done
+		if kill -0 "$pid" 2>/dev/null; then
+			kill "$pid" 2>/dev/null
+			rc=124
+		fi
+		wait "$pid" 2>/dev/null
+		local wait_rc=$?
+		if [[ "$rc" -eq 0 ]]; then
+			rc=$wait_rc
+		fi
+	fi
+	set -e
+
+	local expected=(
+		"nazo-os kernel v"
+		"boot: Limine base revision: ok"
+		"boot: requests honored: entry true, stack true"
+		"boot: module: /boot/nazo/init"
+		"boot: module: /boot/nazo/sh"
+		"nazo-os: boot complete, halting"
+	)
+	local failed=0 line
+	if [[ "$rc" -eq 124 ]]; then
+		echo "error: timeout ${limit}s, kernel tidak selesai boot" >&2
+		failed=1
+	elif [[ "$rc" -ne 33 ]]; then
+		echo "error: QEMU keluar dengan status $rc, seharusnya 33 dari isa-debug-exit" >&2
+		failed=1
+	fi
+	for line in "${expected[@]}"; do
+		if ! grep -qF -- "$line" "$log"; then
+			echo "error: serial log tidak memuat: $line" >&2
+			failed=1
+		fi
+	done
+	if grep -qiE 'panic|triple fault|page fault' "$log"; then
+		echo "error: kernel melaporkan fault di serial" >&2
+		failed=1
+	fi
+
+	if [[ "$failed" -ne 0 ]]; then
+		echo "--- serial log ---" >&2
+		cat "$log" >&2
+		exit 1
+	fi
+
+	echo "==> boot ok, serial log bersih"
+}
+
 case "${1:-run}" in
 build)
 	build
@@ -138,11 +227,16 @@ run)
 	image
 	run_qemu
 	;;
+smoke)
+	build
+	image
+	smoke
+	;;
 clean)
-	rm -rf esp .cache/limine
+	rm -rf esp .cache/limine smoke.log
 	;;
 *)
-	echo "usage: $0 [run|build|clean]" >&2
+	echo "usage: $0 [run|build|smoke|clean]" >&2
 	exit 1
 	;;
 esac

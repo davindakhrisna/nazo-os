@@ -113,13 +113,75 @@ function Run-Qemu {
     & qemu-system-x86_64 @qemuArgs
 }
 
+# Boot headless, tangkap serial ke smoke.log, lalu nilai hasilnya.
+# Exit code 33 = device isa-debug-exit menerima 0x10 dari kernel.
+function Invoke-Smoke {
+    $ovmf = Find-Ovmf
+    if (-not $ovmf) { throw "OVMF firmware not found; set OVMF_CODE" }
+
+    $log = if ($env:SMOKE_LOG) { $env:SMOKE_LOG } else { Join-Path $Root "smoke.log" }
+    $limit = if ($env:SMOKE_TIMEOUT) { [int]$env:SMOKE_TIMEOUT } else { 40 }
+    Write-Host "==> boot smoke test (timeout ${limit}s, log: $log)"
+
+    $qemuArgs = @(
+        "-m", "512M",
+        "-no-reboot",
+        "-display", "none",
+        "-serial", "file:`"$log`"",
+        "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
+        "-drive", "`"if=pflash,format=raw,readonly=on,file=$ovmf`"",
+        "-drive", "`"format=raw,file=fat:rw:esp`""
+    )
+
+    $proc = Start-Process -FilePath "qemu-system-x86_64" -ArgumentList $qemuArgs -PassThru -NoNewWindow
+    if (-not $proc.WaitForExit($limit * 1000)) {
+        $proc.Kill()
+        throw "timeout ${limit}s: kernel tidak selesai boot"
+    }
+
+    $text = if (Test-Path $log) { Get-Content -Path $log -Raw } else { "" }
+    if ($null -eq $text) { $text = "" }
+    $expected = @(
+        "nazo-os kernel v",
+        "boot: Limine base revision: ok",
+        "boot: requests honored: entry true, stack true",
+        "boot: module: /boot/nazo/init",
+        "boot: module: /boot/nazo/sh",
+        "nazo-os: boot complete, halting"
+    )
+
+    $failed = $false
+    if ($proc.ExitCode -ne 33) {
+        Write-Host "error: QEMU keluar dengan status $($proc.ExitCode), seharusnya 33 dari isa-debug-exit"
+        $failed = $true
+    }
+    foreach ($line in $expected) {
+        if (-not $text.Contains($line)) {
+            Write-Host "error: serial log tidak memuat: $line"
+            $failed = $true
+        }
+    }
+    if ($text -match "(?i)panic|triple fault|page fault") {
+        Write-Host "error: kernel melaporkan fault di serial"
+        $failed = $true
+    }
+
+    if ($failed) {
+        Write-Host "--- serial log ---"
+        Write-Host $text
+        exit 1
+    }
+    Write-Host "==> boot ok, serial log bersih"
+}
+
 $Command = if ($args.Count -gt 0) { $args[0] } else { "run" }
 switch ($Command) {
     "build" { Build-Project }
     "run" { Build-Project; New-Image; Run-Qemu }
-    "clean" { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue esp, ".cache/limine" }
+    "smoke" { Build-Project; New-Image; Invoke-Smoke }
+    "clean" { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue esp, ".cache/limine", "smoke.log" }
     default {
-        Write-Host "usage: ./scripts/run.ps1 [run|build|clean]"
+        Write-Host "usage: ./scripts/run.ps1 [run|build|smoke|clean]"
         exit 1
     }
 }

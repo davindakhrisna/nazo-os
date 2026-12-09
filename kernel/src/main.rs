@@ -14,6 +14,12 @@ mod mem;
 mod syscall;
 mod task;
 
+/// Titik masuk yang dipanggil Limine lewat `EntryPointRequest`.
+///
+/// # Safety
+///
+/// Dipanggil bootloader tanpa stack Rust yang siap, jadi tidak boleh dipanggil
+/// dari kode Rust lain.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start() -> ! {
     console::init();
@@ -26,7 +32,7 @@ pub unsafe extern "C" fn _start() -> ! {
 
     println!("----------------------------------------");
     println!("nazo-os: boot complete, halting");
-    cpu::halt_loop();
+    cpu::exit(0x10);
 }
 
 #[panic_handler]
