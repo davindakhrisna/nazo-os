@@ -1,4 +1,5 @@
 use core::arch::asm;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::console::{inb, outb};
 use crate::println;
@@ -15,14 +16,37 @@ const ATA_DRIVE_SELECT: u16 = 0x1F6;
 const ATA_STATUS_CMD: u16 = 0x1F7;
 
 const ATA_CMD_READ_SECTORS_EXT: u8 = 0x24;
+const ATA_CMD_WRITE_SECTORS_EXT: u8 = 0x34;
 const ATA_SR_BSY: u8 = 0x80;
 const ATA_SR_DRQ: u8 = 0x08;
 const ATA_SR_ERR: u8 = 0x01;
+
+static IRQ14_FIRED: AtomicBool = AtomicBool::new(false);
+
+pub fn on_irq14() {
+    IRQ14_FIRED.store(true, Ordering::Release);
+}
+
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub struct PartitionEntry {
+    pub part_type: u8,
+    pub start_lba: u64,
+    pub sector_count: u64,
+}
 
 #[allow(dead_code)]
 pub trait BlockDevice {
     fn sector_size(&self) -> usize;
     fn read_sector(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), &'static str>;
+    fn read_sectors(&self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), &'static str>;
+    fn write_sectors(&self, lba: u64, count: u16, buf: &[u8]) -> Result<(), &'static str>;
+}
+
+unsafe fn outw(port: u16, val: u16) {
+    unsafe {
+        asm!("out dx, ax", in("dx") port, in("ax") val, options(nomem, nostack, preserves_flags));
+    }
 }
 
 unsafe fn outl(port: u16, val: u32) {
@@ -133,6 +157,99 @@ impl BlockDevice for AtaPio {
             Err("ATA read timeout")
         }
     }
+
+    fn read_sectors(&self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), &'static str> {
+        if count == 0 || buf.len() < (count as usize) * 512 {
+            return Err("buffer too small");
+        }
+        for s in 0..count {
+            let off = (s as usize) * 512;
+            let mut sec = [0u8; 512];
+            self.read_sector(lba + s as u64, &mut sec)?;
+            buf[off..off + 512].copy_from_slice(&sec);
+        }
+        Ok(())
+    }
+
+    fn write_sectors(&self, lba: u64, count: u16, buf: &[u8]) -> Result<(), &'static str> {
+        if count == 0 || buf.len() < (count as usize) * 512 {
+            return Err("buffer too small");
+        }
+        unsafe {
+            let status = inb(ATA_STATUS_CMD);
+            if status == 0xFF || status == 0x00 {
+                return Err("no primary ATA drive present");
+            }
+            IRQ14_FIRED.store(false, Ordering::Release);
+            outb(ATA_DRIVE_SELECT, 0x40);
+            outb(ATA_SECTOR_COUNT, ((count >> 8) & 0xFF) as u8);
+            outb(ATA_LBA_LOW, ((lba >> 24) & 0xFF) as u8);
+            outb(ATA_LBA_MID, ((lba >> 32) & 0xFF) as u8);
+            outb(ATA_LBA_HIGH, ((lba >> 40) & 0xFF) as u8);
+
+            outb(ATA_SECTOR_COUNT, (count & 0xFF) as u8);
+            outb(ATA_LBA_LOW, (lba & 0xFF) as u8);
+            outb(ATA_LBA_MID, ((lba >> 8) & 0xFF) as u8);
+            outb(ATA_LBA_HIGH, ((lba >> 16) & 0xFF) as u8);
+
+            outb(ATA_STATUS_CMD, ATA_CMD_WRITE_SECTORS_EXT);
+
+            for s in 0..count as usize {
+                let mut ready = false;
+                for _ in 0..100_000 {
+                    let st = inb(ATA_STATUS_CMD);
+                    if (st & ATA_SR_ERR) != 0 {
+                        return Err("ATA write error");
+                    }
+                    if (st & ATA_SR_BSY) == 0 && (st & ATA_SR_DRQ) != 0 {
+                        ready = true;
+                        break;
+                    }
+                }
+                if !ready {
+                    return Err("ATA write timeout");
+                }
+                let off = s * 512;
+                for i in 0..256 {
+                    let word = u16::from_le_bytes([buf[off + i * 2], buf[off + i * 2 + 1]]);
+                    outw(ATA_DATA, word);
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Mem-parsing 4 entri partisi MBR dari sektor 0 (mendeteksi juga protective GPT `0xEE`).
+pub fn parse_mbr_partitions(sector0: &[u8; 512]) -> [Option<PartitionEntry>; 4] {
+    let mut parts = [None; 4];
+    if sector0[510] != 0x55 || sector0[511] != 0xAA {
+        return parts;
+    }
+    for (i, slot) in parts.iter_mut().enumerate() {
+        let base = 446 + i * 16;
+        let part_type = sector0[base + 4];
+        if part_type != 0 {
+            let start_lba = u32::from_le_bytes([
+                sector0[base + 8],
+                sector0[base + 9],
+                sector0[base + 10],
+                sector0[base + 11],
+            ]) as u64;
+            let sector_count = u32::from_le_bytes([
+                sector0[base + 12],
+                sector0[base + 13],
+                sector0[base + 14],
+                sector0[base + 15],
+            ]) as u64;
+            *slot = Some(PartitionEntry {
+                part_type,
+                start_lba,
+                sector_count,
+            });
+        }
+    }
+    parts
 }
 
 pub fn init() {
@@ -146,6 +263,14 @@ pub fn init() {
             let sig1 = sector0[511];
             if sig0 == 0x55 && sig1 == 0xAA {
                 println!("disk: LBA0 read ok, boot signature 0x55AA");
+                for (i, part) in parse_mbr_partitions(&sector0).iter().enumerate() {
+                    if let Some(p) = part {
+                        println!(
+                            "disk: part{} type=0x{:02x} lba={} sectors={}",
+                            i, p.part_type, p.start_lba, p.sector_count
+                        );
+                    }
+                }
             } else {
                 println!(
                     "disk: LBA0 read ok, unformatted/empty (sig 0x{:02x}{:02x})",
