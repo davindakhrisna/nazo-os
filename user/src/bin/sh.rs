@@ -33,6 +33,10 @@ impl LineBuffer {
         true
     }
 
+    fn is_full(&self) -> bool {
+        self.len >= MAX_LINE_LEN
+    }
+
     fn pop_byte(&mut self) -> bool {
         if self.len == 0 {
             return false;
@@ -50,6 +54,7 @@ struct Command<'a> {
     name: &'a str,
     args: [&'a str; MAX_ARGS],
     arg_count: usize,
+    arg_overflow: bool,
 }
 
 impl<'a> Command<'a> {
@@ -69,8 +74,10 @@ fn parse_command(line: &str) -> Option<Command<'_>> {
 
     let mut args = [""; MAX_ARGS];
     let mut arg_count = 0;
+    let mut arg_overflow = false;
     for part in parts {
         if arg_count >= MAX_ARGS {
+            arg_overflow = true;
             break;
         }
         args[arg_count] = part;
@@ -81,6 +88,7 @@ fn parse_command(line: &str) -> Option<Command<'_>> {
         name,
         args,
         arg_count,
+        arg_overflow,
     })
 }
 
@@ -132,7 +140,9 @@ fn read_line(buf: &mut LineBuffer) -> Option<&str> {
                 }
             }
             byte => {
-                if buf.push_byte(byte) {
+                if buf.is_full() {
+                    user::print!("\x07");
+                } else if buf.push_byte(byte) {
                     let single = [byte];
                     if let Ok(ch) = core::str::from_utf8(&single) {
                         user::print!("{}", ch);
@@ -215,6 +225,9 @@ fn run_line(line: &str, cwd: &mut user::path::Cwd) -> ExecOutcome {
     let Some(cmd) = parse_command(line) else {
         return ExecOutcome::Continue;
     };
+    if cmd.arg_overflow {
+        user::eprint!("sh: argumen lebih dari {} diabaikan\n", MAX_ARGS);
+    }
 
     if let Some(outcome) = execute_builtin(&cmd, cwd) {
         return outcome;
