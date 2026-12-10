@@ -25,9 +25,19 @@ if [[ "$RELEASE" == "1" ]]; then
 	out_dir="release"
 fi
 
+BINARIES_JSON=""
+
 build() {
 	echo "==> building kernel and user programs ($out_dir)"
-	cargo build -p kernel -p user --target "$TARGET" "${cargo_flags[@]}"
+	BINARIES_JSON="$ROOT/target/binaries-$out_dir.json"
+	cargo build -p kernel -p user --target "$TARGET" "${cargo_flags[@]}" \
+		--message-format=json >"$BINARIES_JSON"
+}
+
+binaries() {
+	grep -o '"executable":"[^"]*"' "$BINARIES_JSON" |
+		sed -e 's/^"executable":"//' -e 's/"$//' |
+		sort
 }
 
 find_limine() {
@@ -99,10 +109,27 @@ image() {
 	rm -rf esp
 	mkdir -p esp/EFI/BOOT esp/boot/nazo
 	cp "$limine/BOOTX64.EFI" esp/EFI/BOOT/BOOTX64.EFI
-	cp boot/limine.conf esp/limine.conf
-	cp "target/$TARGET/$out_dir/kernel" esp/boot/nazo/kernel
-	cp "target/$TARGET/$out_dir/init" esp/boot/nazo/init
-	cp "target/$TARGET/$out_dir/sh" esp/boot/nazo/sh
+
+	local -a modules=()
+	local bin name
+	while IFS= read -r bin; do
+		[[ -n "$bin" ]] || continue
+		name="$(basename "$bin")"
+		cp "$bin" "esp/boot/nazo/$name"
+		modules+=("$name")
+	done < <(binaries)
+
+	if [[ ${#modules[@]} -eq 0 ]]; then
+		echo "error: tidak ada binary hasil build untuk image" >&2
+		exit 1
+	fi
+
+	grep -v '^# modules$' boot/limine.conf >esp/limine.conf
+	for name in "${modules[@]}"; do
+		[[ "$name" == "kernel" ]] && continue
+		printf '    module_path: boot():/boot/nazo/%s\n' "$name" >>esp/limine.conf
+	done
+
 	# Driver FAT QEMU harus bisa menyentuh file (sumber di Nix store read-only).
 	chmod -R u+w esp
 }

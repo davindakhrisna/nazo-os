@@ -1,12 +1,20 @@
 use core::arch::{asm, naked_asm};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::console::outb;
 use crate::println;
 
+const PIT_HZ: u64 = 100;
+static TICKS: AtomicU64 = AtomicU64::new(0);
+
 const KODE: u64 = 0x00af_9a00_0000_ffff;
 const DATA: u64 = 0x00cf_9200_0000_ffff;
+const KODE_USER: u64 = 0x00af_fa00_0000_ffff;
+const DATA_USER: u64 = 0x00cf_f200_0000_ffff;
+const SELEKTOR_USER_KODE: u16 = 0x2b;
+const SELEKTOR_USER_DATA: u16 = 0x33;
 
-static mut GDT: [u64; 5] = [0, KODE, DATA, 0, 0];
+static mut GDT: [u64; 7] = [0, KODE, DATA, 0, 0, KODE_USER, DATA_USER];
 
 #[repr(C, packed)]
 struct DescriptorTablePointer {
@@ -35,9 +43,10 @@ static mut TSS: Tss = Tss {
     iomap_base: core::mem::size_of::<Tss>() as u16,
 };
 
-/// Stack darurat 16 KiB (IST1) khusus untuk Double Fault (#DF).
+/// Stack darurat 16 KiB (IST1) khusus untuk Double Fault (#DF) dan (IST2) untuk NMI.
 const DF_STACK_SIZE: usize = 16 * 1024;
 static mut DF_STACK: [u8; DF_STACK_SIZE] = [0; DF_STACK_SIZE];
+static mut NMI_STACK: [u8; DF_STACK_SIZE] = [0; DF_STACK_SIZE];
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
@@ -75,6 +84,12 @@ impl IdtEntry {
             reserved: 0,
         }
     }
+
+    fn new_user(handler: u64) -> Self {
+        let mut entry = Self::new(handler, 0);
+        entry.type_attr = 0xEE; // Present, DPL=3, 64-bit Interrupt Gate
+        entry
+    }
 }
 
 static mut IDT: [IdtEntry; 256] = [IdtEntry::missing(); 256];
@@ -108,7 +123,9 @@ struct ExceptionFrame {
 fn init_tss() {
     unsafe {
         let df_stack_top = core::ptr::addr_of!(DF_STACK) as u64 + DF_STACK_SIZE as u64;
-        TSS.ist[0] = df_stack_top; // IST1
+        let nmi_stack_top = core::ptr::addr_of!(NMI_STACK) as u64 + DF_STACK_SIZE as u64;
+        TSS.ist[0] = df_stack_top; // IST1 untuk Double Fault
+        TSS.ist[1] = nmi_stack_top; // IST2 untuk NMI
 
         let tss_base = core::ptr::addr_of!(TSS) as u64;
         let tss_limit = (core::mem::size_of::<Tss>() - 1) as u64;
@@ -125,13 +142,62 @@ fn init_tss() {
     }
 }
 
+/// Memperbarui `TSS.rsp0` dengan puncak stack kernel milik process yang sedang berjalan.
+pub fn install_syscall_gate(handler: u64) {
+    unsafe {
+        core::ptr::write(
+            core::ptr::addr_of_mut!(IDT[crate::syscall::VECTOR]),
+            IdtEntry::new_user(handler),
+        );
+    }
+}
+
+pub fn set_kernel_stack(rsp0: u64) {
+    unsafe {
+        TSS.rsp[0] = rsp0;
+    }
+}
+
+/// Masuk ke CPL 3 lewat `iretq` dengan stack dan entry point program user.
+///
+/// # Safety
+///
+/// `entry` harus sudah termap di address space aktif dan `stack` harus
+/// menunjuk halaman user yang valid.
+pub unsafe fn enter_user(entry: u64, stack: u64) -> ! {
+    unsafe {
+        asm!(
+            "mov ds, {user_sel:x}",
+            "mov es, {user_sel:x}",
+            "mov fs, {user_sel:x}",
+            "mov gs, {user_sel:x}",
+            "push {ss}",
+            "push {rsp}",
+            "push {rflags}",
+            "push {cs}",
+            "push {rip}",
+            "iretq",
+            user_sel = in(reg) SELEKTOR_USER_DATA,
+            ss = in(reg) SELEKTOR_USER_DATA as u64,
+            rsp = in(reg) stack,
+            rflags = in(reg) 0x202u64,
+            cs = in(reg) SELEKTOR_USER_KODE as u64,
+            rip = in(reg) entry,
+            options(noreturn),
+        );
+    }
+}
+
 fn init_idt() {
     unsafe {
         IDT[0] = IdtEntry::new(isr_de as *const () as u64, 0);
+        IDT[2] = IdtEntry::new(isr_nmi as *const () as u64, 2); // IST2 untuk NMI
         IDT[6] = IdtEntry::new(isr_ud as *const () as u64, 0);
         IDT[8] = IdtEntry::new(isr_df as *const () as u64, 1); // IST1 untuk Double Fault
         IDT[13] = IdtEntry::new(isr_gp as *const () as u64, 0);
         IDT[14] = IdtEntry::new(isr_pf as *const () as u64, 0);
+        IDT[32] = IdtEntry::new(isr_irq0 as *const () as u64, 0);
+        IDT[33] = IdtEntry::new(isr_irq1 as *const () as u64, 0);
 
         let pointer = DescriptorTablePointer {
             limit: (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16,
@@ -154,6 +220,11 @@ unsafe extern "C" fn isr_de() {
 }
 
 #[unsafe(naked)]
+unsafe extern "C" fn isr_nmi() {
+    naked_asm!("push 0", "push 2", "jmp {common}", common = sym exception_common);
+}
+
+#[unsafe(naked)]
 unsafe extern "C" fn isr_ud() {
     naked_asm!("push 0", "push 6", "jmp {common}", common = sym exception_common);
 }
@@ -171,6 +242,138 @@ unsafe extern "C" fn isr_gp() {
 #[unsafe(naked)]
 unsafe extern "C" fn isr_pf() {
     naked_asm!("push 14", "jmp {common}", common = sym exception_common);
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_irq0() {
+    naked_asm!(
+        "push rax",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "call {handler}",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rax",
+        "iretq",
+        handler = sym irq0_handler,
+    );
+}
+
+extern "C" fn irq0_handler() {
+    let tick = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    // Batasi log agar serial tidak banjir (cetak tiap 100 tick = 1 detik).
+    if tick.is_multiple_of(PIT_HZ * 5) {
+        println!("pit: uptime {} s ({} ticks)", tick / PIT_HZ, tick);
+    }
+    if crate::apic::is_enabled() {
+        crate::apic::eoi();
+    } else {
+        unsafe {
+            outb(0x20, 0x20); // EOI ke Master PIC
+        }
+    }
+    crate::task::on_timer_tick();
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_irq1() {
+    naked_asm!(
+        "push rax",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "call {handler}",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rax",
+        "iretq",
+        handler = sym irq1_handler,
+    );
+}
+
+extern "C" fn irq1_handler() {
+    crate::keyboard::on_irq1();
+    if crate::apic::is_enabled() {
+        crate::apic::eoi();
+    } else {
+        unsafe {
+            outb(0x20, 0x20); // EOI ke Master PIC
+        }
+    }
+}
+
+fn init_pic() {
+    unsafe {
+        // ICW1: mulai inisialisasi (edge-triggered, cascade, ICW4)
+        outb(0x20, 0x11);
+        outb(0xA0, 0x11);
+        // ICW2: remap Master PIC -> 0x20 (32), Slave PIC -> 0x28 (40)
+        outb(0x21, 0x20);
+        outb(0xA1, 0x28);
+        // ICW3: Master punya Slave di IRQ2, Slave cascade identity 2
+        outb(0x21, 0x04);
+        outb(0xA1, 0x02);
+        // ICW4: mode 8086
+        outb(0x21, 0x01);
+        outb(0xA1, 0x01);
+        // Unmask IRQ0 (timer) dan IRQ1 (keyboard), mask IRQ lainnya
+        outb(0x21, 0xFC);
+        outb(0xA1, 0xFF);
+    }
+}
+
+fn init_pit(hz: u64) {
+    let divisor = (1_193_182 / hz) as u16;
+    unsafe {
+        outb(0x43, 0x36); // Channel 0, lobyte/hibyte, mode 3 (square wave)
+        outb(0x40, (divisor & 0xFF) as u8);
+        outb(0x40, ((divisor >> 8) & 0xFF) as u8);
+    }
+    println!("pit: channel 0 configured at {} Hz (IRQ0)", hz);
+}
+
+#[allow(dead_code)]
+pub fn ticks() -> u64 {
+    TICKS.load(Ordering::Relaxed)
+}
+
+#[allow(dead_code)]
+pub fn uptime_ms() -> u64 {
+    ticks() * (1000 / PIT_HZ)
+}
+
+#[allow(dead_code)]
+pub fn sleep_ms(ms: u64) {
+    let wait_ticks = ms.div_ceil(1000 / PIT_HZ);
+    let target = ticks().saturating_add(wait_ticks);
+    while ticks() < target {
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
 }
 
 #[unsafe(naked)]
@@ -200,6 +403,7 @@ unsafe extern "C" fn exception_common() {
 extern "C" fn exception_handler(frame: &ExceptionFrame) -> ! {
     let name = match frame.vector {
         0 => "#DE Divide Error",
+        2 => "NMI Non-Maskable Interrupt",
         6 => "#UD Invalid Opcode",
         8 => "#DF Double Fault",
         13 => "#GP General Protection Fault",
@@ -260,7 +464,7 @@ pub fn init() {
     let base = core::ptr::addr_of!(GDT) as u64;
 
     let pointer = DescriptorTablePointer {
-        limit: (core::mem::size_of::<[u64; 5]>() - 1) as u16,
+        limit: (core::mem::size_of::<[u64; 7]>() - 1) as u16,
         base,
     };
 
@@ -306,12 +510,17 @@ pub fn init() {
 
     println!(
         "gdt: loaded, {} entri, cs={:#x} ss={:#x}, tss=0x18",
-        core::mem::size_of::<[u64; 5]>() / core::mem::size_of::<u64>(),
+        core::mem::size_of::<[u64; 7]>() / core::mem::size_of::<u64>(),
         cs,
         ss
     );
 
     init_idt();
+    init_pic();
+    init_pit(PIT_HZ);
+    unsafe {
+        asm!("sti", options(nomem, nostack));
+    }
 }
 
 pub fn exit(kode: u8) -> ! {
