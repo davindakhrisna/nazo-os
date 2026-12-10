@@ -16,7 +16,7 @@ pub(crate) unsafe fn outb(port: u16, value: u8) {
     }
 }
 
-unsafe fn inb(port: u16) -> u8 {
+pub unsafe fn inb(port: u16) -> u8 {
     let value: u8;
     // Keamanan: pemanggil menjamin port valid; COM1 valid.
     unsafe {
@@ -62,6 +62,12 @@ impl Write for Serial {
             write_byte(byte);
         }
         Ok(())
+    }
+}
+
+pub fn write_bytes(bytes: &[u8]) {
+    for &byte in bytes {
+        write_byte(byte);
     }
 }
 

@@ -52,11 +52,11 @@ impl History {
         if trimmed.is_empty() {
             return;
         }
-        if let Some(last) = self.last() {
-            if last == trimmed {
-                self.cursor = None;
-                return;
-            }
+        if let Some(last) = self.last()
+            && last == trimmed
+        {
+            self.cursor = None;
+            return;
         }
         let bytes = trimmed.as_bytes();
         let copy_len = bytes.len().min(MAX_CMD_LEN);
@@ -95,7 +95,7 @@ impl History {
     }
 
     /// Navigasi maju (panah Bawah) ke perintah lebih baru, atau `None` jika kembali ke prompt kosong.
-    pub fn next(&mut self) -> Option<&str> {
+    pub fn forward(&mut self) -> Option<&str> {
         match self.cursor {
             None | Some(0) => {
                 self.cursor = None;
@@ -137,7 +137,7 @@ mod tests {
         assert_eq!(h.prev(), Some("cd /bin"));
         assert_eq!(h.prev(), Some("ls"));
         assert_eq!(h.prev(), Some("ls")); // mentok di paling lama
-        assert_eq!(h.next(), Some("cd /bin"));
-        assert_eq!(h.next(), None); // kembali ke prompt kosong
+        assert_eq!(h.forward(), Some("cd /bin"));
+        assert_eq!(h.forward(), None); // kembali ke prompt kosong
     }
 }
