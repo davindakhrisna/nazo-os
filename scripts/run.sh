@@ -285,6 +285,10 @@ case "${1:-run}" in
 build)
 	build
 	;;
+esp)
+	build
+	image
+	;;
 run)
 	build
 	image
@@ -306,7 +310,7 @@ clean)
 	rm -rf esp .cache/limine smoke.log
 	;;
 *)
-	echo "usage: $0 [run|fullscreen|build|smoke|clean]" >&2
+	echo "usage: $0 [run|fullscreen|build|esp|smoke|clean]" >&2
 	exit 1
 	;;
 esac
