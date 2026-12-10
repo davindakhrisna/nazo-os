@@ -40,7 +40,7 @@ Dengan Nix: `nix develop`, lalu perintah yang sama seperti Linux.
 
 | Variabel | Default | Arti |
 |---|---|---|
-| `QEMU_ARGS` | `-serial stdio -no-reboot` | argumen tambahan QEMU |
+| `QEMU_ARGS` | `-serial file:serial.log -no-reboot` | argumen tambahan QEMU (ganti seluruh default serial/reboot) |
 | `RELEASE` | `1` | `0` untuk build debug |
 | `SMOKE_TIMEOUT` | `40` | batas detik smoke test |
 

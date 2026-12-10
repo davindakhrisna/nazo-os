@@ -4,8 +4,8 @@ use limine::memmap::{
 };
 use limine::paging::PagingMode;
 use limine::request::{
-    EntryPointRequest, ExecutableCmdlineRequest, FramebufferRequest, HhdmRequest, MemmapRequest,
-    ModulesRequest, PagingModeRequest, RsdpRequest, StackSizeRequest,
+    EntryPointRequest, FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest,
+    PagingModeRequest, RsdpRequest, StackSizeRequest,
 };
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 
@@ -41,9 +41,6 @@ static STACK: StackSizeRequest = StackSizeRequest::new(128 * 1024);
 
 #[unsafe(link_section = ".requests")]
 static ENTRY: EntryPointRequest = EntryPointRequest::new(crate::_start);
-
-#[unsafe(link_section = ".requests")]
-static CMDLINE: ExecutableCmdlineRequest = ExecutableCmdlineRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests_end")]
@@ -185,13 +182,6 @@ pub fn init() {
 
         INITIALIZED = true;
     }
-}
-
-pub fn cmdline() -> &'static str {
-    CMDLINE
-        .response()
-        .map(|response| response.cmdline())
-        .unwrap_or("")
 }
 
 pub fn check_revision() -> bool {

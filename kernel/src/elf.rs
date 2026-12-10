@@ -512,7 +512,7 @@ pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared:
         space.activate();
     }
     crate::task::set_pml4(crate::task::current_id(), space.pml4_phys);
-    crate::task::set_brk(crate::task::current_id(), 0);
+    crate::task::reset_for_exec(crate::task::current_id());
 
     frame.rip = image.entry;
     frame.rsp = image.stack_top;

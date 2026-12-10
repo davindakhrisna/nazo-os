@@ -6,6 +6,7 @@ use crate::println;
 use shared::Errno;
 
 pub const MAX_TASKS: usize = 16;
+const MAX_CHILDREN: usize = 8;
 pub const MAX_FDS: usize = 8;
 const STACK_SIZE: usize = 16 * 1024;
 
@@ -274,6 +275,16 @@ fn spawn_in(entry: fn(), pml4: u64, parent: usize, user: Option<(u64, u64)>) -> 
     let flags = irq_save();
     let result = 'scan: {
         unsafe {
+            reap_orphans();
+            let mut children = 0;
+            for task in (*core::ptr::addr_of!(TASKS)).iter() {
+                if task.parent == parent && !matches!(task.state, TaskState::Unused) {
+                    children += 1;
+                }
+            }
+            if children >= MAX_CHILDREN {
+                break 'scan None;
+            }
             for id in 1..MAX_TASKS {
                 if !matches!(TASKS[id].state, TaskState::Unused) {
                     continue;
@@ -390,6 +401,19 @@ pub fn on_timer_tick() {
     schedule();
 }
 
+pub fn reset_for_exec(id: usize) {
+    if id >= MAX_TASKS {
+        return;
+    }
+    release_fds(id);
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        (*tasks)[id].brk = 0;
+        (*tasks)[id].fpu = FpuState::default_state();
+        (*tasks)[id].waiting_for = 0;
+    }
+}
+
 fn release_fds(id: usize) {
     unsafe {
         let tasks = core::ptr::addr_of_mut!(TASKS);
@@ -407,6 +431,21 @@ fn release_fds(id: usize) {
 pub fn exit_current(code: u64) -> ! {
     unsafe {
         let id = CURRENT_TASK;
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        for child in 1..MAX_TASKS {
+            if (*tasks)[child].parent != id {
+                continue;
+            }
+            if matches!((*tasks)[child].state, TaskState::Unused) {
+                continue;
+            }
+            if (*tasks)[child].state == TaskState::Zombie {
+                (*tasks)[child] = Task::empty();
+            } else {
+                (*tasks)[child].parent = usize::MAX;
+            }
+        }
+        reap_orphans();
         release_fds(id);
         let pml4 = TASKS[id].pml4;
         if pml4 != 0 && KERNEL_PML4 != 0 && pml4 != KERNEL_PML4 {
@@ -431,6 +470,26 @@ pub fn exit_current(code: u64) -> ! {
     }
     schedule();
     crate::cpu::halt_loop()
+}
+
+unsafe fn reap_orphans() {
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        for id in 1..MAX_TASKS {
+            if id == CURRENT_TASK || (*tasks)[id].state != TaskState::Zombie {
+                continue;
+            }
+            let parent = (*tasks)[id].parent;
+            let dead = parent >= MAX_TASKS
+                || matches!(
+                    (*tasks)[parent].state,
+                    TaskState::Unused | TaskState::Zombie
+                );
+            if dead {
+                (*tasks)[id] = Task::empty();
+            }
+        }
+    }
 }
 
 pub fn current_id() -> usize {

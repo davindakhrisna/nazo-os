@@ -296,6 +296,11 @@ pub fn unlink(path: &str) -> Result<(), shared::Errno> {
     Ok(())
 }
 
+pub fn is_file(id: usize) -> bool {
+    let _guard = FS_LOCK.lock();
+    node(id).map(|entry| !entry.dir).unwrap_or(false)
+}
+
 pub fn node_len(id: usize) -> usize {
     let _guard = FS_LOCK.lock();
     node(id).map(|entry| entry.len).unwrap_or(0)
