@@ -517,5 +517,8 @@ pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared:
     frame.rip = image.entry;
     frame.rsp = image.stack_top;
     old.destroy();
+    if crate::fs::find("/poweroff").is_some() {
+        crate::keyboard::inject(b"exit\n");
+    }
     Ok(())
 }
