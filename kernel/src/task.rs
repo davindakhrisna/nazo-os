@@ -104,6 +104,7 @@ struct Task {
     parent: usize,
     fds: [Fd; MAX_FDS],
     brk: u64,
+    irq_mask: bool,
 }
 
 impl Task {
@@ -119,6 +120,7 @@ impl Task {
             parent: 0,
             fds: [Fd::empty(); MAX_FDS],
             brk: 0,
+            irq_mask: false,
         }
     }
 }
@@ -126,7 +128,8 @@ impl Task {
 static mut TASKS: [Task; MAX_TASKS] = [Task::empty(); MAX_TASKS];
 static mut INIT_TASK: usize = usize::MAX;
 static mut KERNEL_PML4: u64 = 0;
-static mut PENDING_FREE: u64 = 0;
+static mut PENDING_FREE: [u64; MAX_TASKS] = [0; MAX_TASKS];
+static mut PENDING_LEN: usize = 0;
 static mut USER_ENTRY: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut USER_STACK: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut STACKS: [[u8; STACK_SIZE]; MAX_TASKS] = [[0; STACK_SIZE]; MAX_TASKS];
@@ -155,6 +158,60 @@ unsafe extern "C" fn switch_context(_old: *mut Context, _new: *const Context) {
     );
 }
 
+const IF_FLAG: u64 = 1 << 9;
+
+fn irq_save() -> u64 {
+    let flags: u64;
+    unsafe {
+        asm!("pushfq; pop {}", out(reg) flags, options(nomem, preserves_flags));
+        asm!("cli", options(nomem, nostack));
+    }
+    flags
+}
+
+fn irq_restore(flags: u64) {
+    if flags & IF_FLAG != 0 {
+        unsafe {
+            asm!("sti", options(nomem, nostack));
+        }
+    }
+}
+
+fn queue_pending_free(pml4: u64) {
+    unsafe {
+        let list = &mut *core::ptr::addr_of_mut!(PENDING_FREE);
+        let len = PENDING_LEN;
+        if list[..len].contains(&pml4) {
+            return;
+        }
+        if len < MAX_TASKS {
+            list[len] = pml4;
+            PENDING_LEN = len + 1;
+        }
+    }
+}
+
+fn drain_pending_free(active: u64) {
+    unsafe {
+        let list = &mut *core::ptr::addr_of_mut!(PENDING_FREE);
+        let len = PENDING_LEN;
+        let mut kept = 0usize;
+        for index in 0..len {
+            let pml4 = list[index];
+            if pml4 == 0 {
+                continue;
+            }
+            if pml4 == active || pml4 == KERNEL_PML4 {
+                list[kept] = pml4;
+                kept += 1;
+            } else {
+                mem::AddressSpace { pml4_phys: pml4 }.destroy();
+            }
+        }
+        PENDING_LEN = kept;
+    }
+}
+
 extern "C" fn task_trampoline() -> ! {
     let entry = unsafe {
         let id = CURRENT_TASK;
@@ -178,12 +235,7 @@ fn user_trampoline() {
 
 pub fn spawn_user(entry: u64, stack: u64, pml4: u64) -> Option<usize> {
     let parent = unsafe { CURRENT_TASK };
-    let id = spawn_in(user_trampoline, pml4, parent)?;
-    unsafe {
-        USER_ENTRY[id] = entry;
-        USER_STACK[id] = stack;
-    }
-    Some(id)
+    spawn_in(user_trampoline, pml4, parent, Some((entry, stack)))
 }
 
 pub fn init() {
@@ -215,20 +267,24 @@ pub fn init() {
 
 #[allow(dead_code)]
 pub fn spawn(entry: fn()) -> Option<usize> {
-    spawn_in(entry, mem::AddressSpace::current().pml4_phys, 0)
+    spawn_in(entry, mem::AddressSpace::current().pml4_phys, 0, None)
 }
 
-fn spawn_in(entry: fn(), pml4: u64, parent: usize) -> Option<usize> {
-    unsafe {
-        for id in 1..MAX_TASKS {
-            if matches!(TASKS[id].state, TaskState::Unused) {
+fn spawn_in(entry: fn(), pml4: u64, parent: usize, user: Option<(u64, u64)>) -> Option<usize> {
+    let flags = irq_save();
+    let result = 'scan: {
+        unsafe {
+            for id in 1..MAX_TASKS {
+                if !matches!(TASKS[id].state, TaskState::Unused) {
+                    continue;
+                }
                 let stack_top = core::ptr::addr_of!(STACKS[id]) as u64 + STACK_SIZE as u64;
 
                 let rsp = (stack_top - 8) as *mut u64;
                 *rsp = task_trampoline as *const () as u64;
 
                 TASKS[id] = Task {
-                    state: TaskState::Ready,
+                    state: TaskState::Unused,
                     ctx: Context {
                         rsp: rsp as u64,
                         ..Context::empty()
@@ -241,20 +297,40 @@ fn spawn_in(entry: fn(), pml4: u64, parent: usize) -> Option<usize> {
                     parent,
                     fds: [Fd::empty(); MAX_FDS],
                     brk: 0,
+                    irq_mask: false,
                 };
-                return Some(id);
+                if let Some((user_entry, user_stack)) = user {
+                    USER_ENTRY[id] = user_entry;
+                    USER_STACK[id] = user_stack;
+                }
+                TASKS[id].state = TaskState::Ready;
+                break 'scan Some(id);
             }
         }
-    }
-    None
+        None
+    };
+    irq_restore(flags);
+    result
 }
 
 fn schedule() {
+    let flags = irq_save();
+    unsafe {
+        TASKS[CURRENT_TASK].irq_mask = flags & IF_FLAG != 0;
+    }
+    schedule_locked();
+    let restore = unsafe { TASKS[CURRENT_TASK].irq_mask };
+    irq_restore(if restore { IF_FLAG } else { 0 });
+}
+
+fn schedule_locked() {
     if !SCHEDULER_READY.load(Ordering::Acquire) {
         return;
     }
 
     unsafe {
+        drain_pending_free(mem::AddressSpace::current().pml4_phys);
+
         let prev = CURRENT_TASK;
         let mut next = None;
 
@@ -288,12 +364,7 @@ fn schedule() {
             }
             .activate();
         }
-
-        if PENDING_FREE != 0 && PENDING_FREE != next_pml4 && PENDING_FREE != KERNEL_PML4 {
-            let pml4 = PENDING_FREE;
-            PENDING_FREE = 0;
-            mem::AddressSpace { pml4_phys: pml4 }.destroy();
-        }
+        drain_pending_free(mem::AddressSpace::current().pml4_phys);
 
         let old_fpu = core::ptr::addr_of_mut!(TASKS[prev].fpu.data);
         let new_fpu = core::ptr::addr_of!(TASKS[next].fpu.data);
@@ -339,7 +410,7 @@ pub fn exit_current(code: u64) -> ! {
         release_fds(id);
         let pml4 = TASKS[id].pml4;
         if pml4 != 0 && KERNEL_PML4 != 0 && pml4 != KERNEL_PML4 {
-            PENDING_FREE = pml4;
+            queue_pending_free(pml4);
         }
         TASKS[id].state = TaskState::Zombie;
         TASKS[id].exit_code = code;
@@ -597,7 +668,13 @@ pub fn wait_for(pid: usize) -> Option<u64> {
         TASKS[me].state = TaskState::Blocked;
     }
     schedule();
-    unsafe { Some(TASKS[pid].exit_code) }
+    unsafe {
+        let code = TASKS[pid].exit_code;
+        if matches!(TASKS[pid].state, TaskState::Zombie) {
+            TASKS[pid] = Task::empty();
+        }
+        Some(code)
+    }
 }
 
 #[allow(dead_code)]
@@ -651,7 +728,7 @@ fn test_address_space() {
     }
 
     let pml4 = space.pml4_phys;
-    let Some(id) = spawn_in(user_space_probe, pml4, 0) else {
+    let Some(id) = spawn_in(user_space_probe, pml4, 0, None) else {
         space.destroy();
         return;
     };
