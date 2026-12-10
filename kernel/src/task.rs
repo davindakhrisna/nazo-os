@@ -68,6 +68,8 @@ impl Task {
 }
 
 static mut TASKS: [Task; MAX_TASKS] = [Task::empty(); MAX_TASKS];
+static mut USER_ENTRY: [u64; MAX_TASKS] = [0; MAX_TASKS];
+static mut USER_STACK: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut STACKS: [[u8; STACK_SIZE]; MAX_TASKS] = [[0; STACK_SIZE]; MAX_TASKS];
 static mut CURRENT_TASK: usize = 0;
 static SCHEDULER_READY: AtomicBool = AtomicBool::new(false);
@@ -103,6 +105,26 @@ extern "C" fn task_trampoline() -> ! {
         func();
     }
     exit_current();
+}
+
+fn user_trampoline() {
+    let (entry, stack) = unsafe {
+        let id = CURRENT_TASK;
+        (USER_ENTRY[id], USER_STACK[id])
+    };
+    unsafe {
+        crate::cpu::enter_user(entry, stack);
+    }
+}
+
+/// Membuat task yang langsung masuk CPL 3 pada address space `pml4`.
+pub fn spawn_user(entry: u64, stack: u64, pml4: u64) -> Option<usize> {
+    let id = spawn_in(user_trampoline, pml4)?;
+    unsafe {
+        USER_ENTRY[id] = entry;
+        USER_STACK[id] = stack;
+    }
+    Some(id)
 }
 
 /// Menginisialisasi scheduler dengan Task 0 sebagai idle/boot thread.
@@ -203,6 +225,11 @@ fn schedule() {
 #[allow(dead_code)]
 pub fn yield_now() {
     schedule();
+}
+
+/// Benar kalau task sudah selesai (atau belum pernah dipakai).
+pub fn is_finished(id: usize) -> bool {
+    id < MAX_TASKS && unsafe { matches!(TASKS[id].state, TaskState::Dead | TaskState::Unused) }
 }
 
 /// Dipanggil dari handler timer IRQ0 untuk penjadwalan preemptive.

@@ -91,7 +91,7 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
     let frame = unsafe { &mut *frame };
     match frame.rax {
         SYS_WRITE => sys_write(frame.rdi, frame.rsi, frame.rdx, frame.cs),
-        SYS_EXIT => sys_exit(frame.rdi),
+        SYS_EXIT => sys_exit(frame.rdi, frame.cs),
         _ => errno(Errno::InvalidArgument),
     }
 }
@@ -119,9 +119,14 @@ fn sys_write(fd: u64, buf: u64, len: u64, cs: u64) -> u64 {
     len
 }
 
-fn sys_exit(code: u64) -> u64 {
-    println!("syscall: exit({})", code);
-    crate::cpu::halt_loop()
+fn sys_exit(code: u64, cs: u64) -> u64 {
+    if cs & 0x3 == 0x3 {
+        println!("user: exit({})", code);
+        crate::task::exit_current()
+    } else {
+        println!("syscall: exit({}) dari kernel", code);
+        crate::cpu::halt_loop()
+    }
 }
 
 pub fn init() {
