@@ -1,7 +1,11 @@
 use core::arch::{asm, naked_asm};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::console::outb;
 use crate::println;
+
+const PIT_HZ: u64 = 100;
+static TICKS: AtomicU64 = AtomicU64::new(0);
 
 const KODE: u64 = 0x00af_9a00_0000_ffff;
 const DATA: u64 = 0x00cf_9200_0000_ffff;
@@ -132,6 +136,7 @@ fn init_idt() {
         IDT[8] = IdtEntry::new(isr_df as *const () as u64, 1); // IST1 untuk Double Fault
         IDT[13] = IdtEntry::new(isr_gp as *const () as u64, 0);
         IDT[14] = IdtEntry::new(isr_pf as *const () as u64, 0);
+        IDT[32] = IdtEntry::new(isr_irq0 as *const () as u64, 0);
 
         let pointer = DescriptorTablePointer {
             limit: (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16,
@@ -171,6 +176,95 @@ unsafe extern "C" fn isr_gp() {
 #[unsafe(naked)]
 unsafe extern "C" fn isr_pf() {
     naked_asm!("push 14", "jmp {common}", common = sym exception_common);
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_irq0() {
+    naked_asm!(
+        "push rax",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "call {handler}",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rax",
+        "iretq",
+        handler = sym irq0_handler,
+    );
+}
+
+extern "C" fn irq0_handler() {
+    let tick = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    // Batasi log agar serial tidak banjir (cetak tiap 100 tick = 1 detik).
+    if tick.is_multiple_of(PIT_HZ * 5) {
+        println!("pit: uptime {} s ({} ticks)", tick / PIT_HZ, tick);
+    }
+    unsafe {
+        outb(0x20, 0x20); // EOI ke Master PIC
+    }
+}
+
+fn init_pic() {
+    unsafe {
+        // ICW1: mulai inisialisasi (edge-triggered, cascade, ICW4)
+        outb(0x20, 0x11);
+        outb(0xA0, 0x11);
+        // ICW2: remap Master PIC -> 0x20 (32), Slave PIC -> 0x28 (40)
+        outb(0x21, 0x20);
+        outb(0xA1, 0x28);
+        // ICW3: Master punya Slave di IRQ2, Slave cascade identity 2
+        outb(0x21, 0x04);
+        outb(0xA1, 0x02);
+        // ICW4: mode 8086
+        outb(0x21, 0x01);
+        outb(0xA1, 0x01);
+        // Unmask hanya IRQ0 (timer), mask IRQ lainnya
+        outb(0x21, 0xFE);
+        outb(0xA1, 0xFF);
+    }
+}
+
+fn init_pit(hz: u64) {
+    let divisor = (1_193_182 / hz) as u16;
+    unsafe {
+        outb(0x43, 0x36); // Channel 0, lobyte/hibyte, mode 3 (square wave)
+        outb(0x40, (divisor & 0xFF) as u8);
+        outb(0x40, ((divisor >> 8) & 0xFF) as u8);
+    }
+    println!("pit: channel 0 configured at {} Hz (IRQ0)", hz);
+}
+
+#[allow(dead_code)]
+pub fn ticks() -> u64 {
+    TICKS.load(Ordering::Relaxed)
+}
+
+#[allow(dead_code)]
+pub fn uptime_ms() -> u64 {
+    ticks() * (1000 / PIT_HZ)
+}
+
+#[allow(dead_code)]
+pub fn sleep_ms(ms: u64) {
+    let wait_ticks = ms.div_ceil(1000 / PIT_HZ);
+    let target = ticks().saturating_add(wait_ticks);
+    while ticks() < target {
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
+    }
 }
 
 #[unsafe(naked)]
@@ -312,6 +406,11 @@ pub fn init() {
     );
 
     init_idt();
+    init_pic();
+    init_pit(PIT_HZ);
+    unsafe {
+        asm!("sti", options(nomem, nostack));
+    }
 }
 
 pub fn exit(kode: u8) -> ! {
