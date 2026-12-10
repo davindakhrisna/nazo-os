@@ -7,6 +7,7 @@
 use core::arch::naked_asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::mem;
 use crate::println;
 
 pub const MAX_TASKS: usize = 16;
@@ -52,6 +53,7 @@ struct Task {
     state: TaskState,
     ctx: Context,
     entry: Option<fn()>,
+    pml4: u64,
 }
 
 impl Task {
@@ -60,6 +62,7 @@ impl Task {
             state: TaskState::Unused,
             ctx: Context::empty(),
             entry: None,
+            pml4: 0,
         }
     }
 }
@@ -106,6 +109,7 @@ extern "C" fn task_trampoline() -> ! {
 pub fn init() {
     unsafe {
         TASKS[0].state = TaskState::Running;
+        TASKS[0].pml4 = mem::AddressSpace::current().pml4_phys;
         CURRENT_TASK = 0;
     }
     SCHEDULER_READY.store(true, Ordering::Release);
@@ -113,11 +117,16 @@ pub fn init() {
         "task: scheduler initialized (round-robin, max {} tasks)",
         MAX_TASKS
     );
+    test_address_space();
 }
 
 /// Membuat thread kernel baru dan memasukkannya ke runqueue (`Ready`).
 #[allow(dead_code)]
 pub fn spawn(entry: fn()) -> Option<usize> {
+    spawn_in(entry, mem::AddressSpace::current().pml4_phys)
+}
+
+fn spawn_in(entry: fn(), pml4: u64) -> Option<usize> {
     unsafe {
         for id in 1..MAX_TASKS {
             if matches!(TASKS[id].state, TaskState::Unused | TaskState::Dead) {
@@ -133,6 +142,7 @@ pub fn spawn(entry: fn()) -> Option<usize> {
                         ..Context::empty()
                     },
                     entry: Some(entry),
+                    pml4,
                 };
                 return Some(id);
             }
@@ -174,6 +184,14 @@ fn schedule() {
 
         let next_rsp0 = core::ptr::addr_of!(STACKS[next]) as u64 + STACK_SIZE as u64;
         crate::cpu::set_kernel_stack(next_rsp0);
+
+        let next_pml4 = TASKS[next].pml4;
+        if next_pml4 != 0 && next_pml4 != mem::AddressSpace::current().pml4_phys {
+            mem::AddressSpace {
+                pml4_phys: next_pml4,
+            }
+            .activate();
+        }
 
         let old_ctx = core::ptr::addr_of_mut!(TASKS[prev].ctx);
         let new_ctx = core::ptr::addr_of!(TASKS[next].ctx);
@@ -224,4 +242,55 @@ pub fn unblock(id: usize) {
 #[allow(dead_code)]
 pub fn context_switches() -> u64 {
     CONTEXT_SWITCHES.load(Ordering::Relaxed)
+}
+
+fn user_space_probe() {
+    const VIRT: u64 = 0x40_0000;
+    let value = unsafe { (VIRT as *const u8).read_volatile() };
+    unsafe {
+        (VIRT as *mut u8).write_volatile(0xa5);
+    }
+    println!(
+        "task: probe berjalan di address space sendiri (baca 0x{:x}, tulis 0xa5)",
+        value
+    );
+}
+
+fn test_address_space() {
+    const VIRT: u64 = 0x40_0000;
+    let Some(mut space) = mem::AddressSpace::new_user() else {
+        return;
+    };
+    let Ok(frame) = space.map_user(VIRT, mem::flags::PRESENT | mem::flags::WRITABLE) else {
+        space.destroy();
+        return;
+    };
+
+    unsafe {
+        mem::phys_to_virt(frame).write_volatile(0x5a);
+    }
+
+    let pml4 = space.pml4_phys;
+    let Some(id) = spawn_in(user_space_probe, pml4) else {
+        space.destroy();
+        return;
+    };
+
+    unsafe {
+        core::arch::asm!("cli", options(nomem, nostack));
+    }
+    yield_now();
+    unsafe {
+        core::arch::asm!("sti", options(nomem, nostack));
+    }
+
+    let value = unsafe { mem::phys_to_virt(frame).read_volatile() };
+    println!(
+        "task: uji cr3 task {} (pml4 0x{:x}) {}",
+        id,
+        pml4,
+        if value == 0xa5 { "ok" } else { "GAGAL" }
+    );
+
+    space.destroy();
 }

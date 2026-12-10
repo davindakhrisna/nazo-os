@@ -462,6 +462,64 @@ impl AddressSpace {
             asm!("mov cr3, {}", in(reg) self.pml4_phys, options(nostack, preserves_flags));
         }
     }
+
+    /// Mengalokasikan frame zeroed dan memetakannya sebagai halaman user.
+    /// Mengembalikan alamat fisik frame supaya pemanggil bisa mengisi isinya.
+    pub fn map_user(&mut self, virt: u64, page_flags: u64) -> Result<u64, &'static str> {
+        let frame = alloc_zeroed_frame().ok_or("kehabisan frame fisik untuk halaman user")?;
+        if let Err(err) = self.map_page(virt, frame, page_flags | flags::USER_ACCESSIBLE) {
+            free_frame(frame);
+            return Err(err);
+        }
+        Ok(frame)
+    }
+
+    /// Melepas seluruh mapping lower-half beserta frame yang dipakainya.
+    /// Upper-half tidak disentuh karena dipakai bersama dengan kernel.
+    pub fn destroy(self) {
+        unsafe {
+            let pml4 = PageTable::from_phys(self.pml4_phys);
+
+            for entry in &pml4.entries[..256] {
+                let pdpt_entry = *entry;
+                if pdpt_entry & flags::PRESENT == 0 || pdpt_entry & flags::HUGE_PAGE != 0 {
+                    continue;
+                }
+                let pdpt_phys = pdpt_entry & ADDR_MASK;
+                let pdpt = PageTable::from_phys(pdpt_phys);
+
+                for entry in &pdpt.entries {
+                    let pd_entry = *entry;
+                    if pd_entry & flags::PRESENT == 0 || pd_entry & flags::HUGE_PAGE != 0 {
+                        continue;
+                    }
+                    let pd_phys = pd_entry & ADDR_MASK;
+                    let pd = PageTable::from_phys(pd_phys);
+
+                    for entry in &pd.entries {
+                        let pt_entry = *entry;
+                        if pt_entry & flags::PRESENT == 0 || pt_entry & flags::HUGE_PAGE != 0 {
+                            continue;
+                        }
+                        let pt_phys = pt_entry & ADDR_MASK;
+                        let pt = PageTable::from_phys(pt_phys);
+
+                        for entry in &pt.entries {
+                            let leaf = *entry;
+                            if leaf & flags::PRESENT != 0 {
+                                free_frame(leaf & ADDR_MASK);
+                            }
+                        }
+                        free_frame(pt_phys);
+                    }
+                    free_frame(pd_phys);
+                }
+                free_frame(pdpt_phys);
+            }
+
+            free_frame(self.pml4_phys);
+        }
+    }
 }
 
 unsafe fn next_table<'a>(entry: u64) -> Option<&'a mut PageTable> {
@@ -566,11 +624,55 @@ pub fn init() {
         );
     }
 
-    if let Some(user_space) = AddressSpace::new_user() {
-        println!(
-            "mem: created user address space PML4 at 0x{:x}",
-            user_space.pml4_phys
-        );
-        free_frame(user_space.pml4_phys);
+    test_address_space();
+}
+
+fn test_address_space() {
+    const VIRT: u64 = 0x40_0000;
+    let page_flags = flags::PRESENT | flags::WRITABLE;
+    let kernel = AddressSpace::current();
+    let before = frame_stats();
+
+    let (Some(mut a), Some(mut b)) = (AddressSpace::new_user(), AddressSpace::new_user()) else {
+        println!("mem: uji address space dilewati (frame habis)");
+        return;
+    };
+
+    let (Ok(pa), Ok(pb)) = (a.map_user(VIRT, page_flags), b.map_user(VIRT, page_flags)) else {
+        println!("mem: uji address space dilewati (mapping gagal)");
+        a.destroy();
+        b.destroy();
+        return;
+    };
+
+    let a_value;
+    let b_value;
+    unsafe {
+        a.activate();
+        (VIRT as *mut u8).write_volatile(0xa5);
+        b.activate();
+        b_value = (VIRT as *const u8).read_volatile();
+        a.activate();
+        a_value = (VIRT as *const u8).read_volatile();
+        kernel.activate();
     }
+
+    let isolated = pa != pb && a_value == 0xa5 && b_value == 0x00;
+    let upper_half = a.translate(init as *const () as u64).is_some();
+    let mapped = a.translate(VIRT) == Some(pa);
+
+    a.destroy();
+    b.destroy();
+
+    let after = frame_stats();
+    println!(
+        "mem: address space: isolasi {} (0x{:x} -> 0x{:x}/0x{:x}), mapping {}, upper-half {}, frame bocor {}",
+        if isolated { "ok" } else { "GAGAL" },
+        VIRT,
+        pa,
+        pb,
+        if mapped { "ok" } else { "GAGAL" },
+        if upper_half { "ok" } else { "GAGAL" },
+        before.free.saturating_sub(after.free)
+    );
 }
