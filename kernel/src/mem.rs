@@ -88,11 +88,20 @@ pub fn phys_to_virt(phys: u64) -> *mut u8 {
     (phys + offset) as *mut u8
 }
 
+/// Statistik penggunaan frame fisik 4 KiB.
+#[derive(Clone, Copy, Debug)]
+pub struct FrameStats {
+    pub total: usize,
+    pub used: usize,
+    pub free: usize,
+}
+
 /// Physical Frame Allocator berbasis bitmap (1 bit = 1 frame 4 KiB).
 /// Bit `1` = terpakai/reserved, bit `0` = bebas.
 pub struct FrameAllocator {
     bitmap: &'static mut [u8],
     max_frames: usize,
+    total_usable_frames: usize,
     free_frames: usize,
     next_hint: usize,
 }
@@ -102,6 +111,7 @@ impl FrameAllocator {
         Self {
             bitmap: &mut [],
             max_frames: 0,
+            total_usable_frames: 0,
             free_frames: 0,
             next_hint: 0,
         }
@@ -158,6 +168,7 @@ impl FrameAllocator {
         self.next_hint = 1;
 
         // 4. Bebaskan semua frame di dalam region MEMMAP_USABLE.
+        self.total_usable_frames = 0;
         for entry in map {
             if entry.kind != MemoryRegionKind::Usable {
                 continue;
@@ -170,14 +181,21 @@ impl FrameAllocator {
                 if frame < self.max_frames && self.is_used(frame) {
                     self.set_free(frame);
                     self.free_frames += 1;
+                    self.total_usable_frames += 1;
                 }
                 addr += PAGE_SIZE;
             }
         }
 
-        // 5. Pastikan frame 0 (null) dan frame milik bitmap sendiri ditandai terpakai.
+        // 5. Pastikan frame 0 (null), bitmap, dan framebuffer ditandai terpakai.
         self.reserve_range(0, PAGE_SIZE);
         self.reserve_range(bitmap_phys, (bitmap_frames as u64) * PAGE_SIZE);
+        if let Some(fb) = boot::framebuffer() {
+            let fb_size = fb.height.saturating_mul(fb.pitch);
+            if fb_size > 0 {
+                self.reserve_range(fb.address, fb_size);
+            }
+        }
 
         Ok((bitmap_phys, bitmap_bytes))
     }
@@ -251,14 +269,16 @@ impl FrameAllocator {
         }
     }
 
-    pub fn free_count(&self) -> usize {
-        self.free_frames
+    pub fn stats(&self) -> FrameStats {
+        let total = self.total_usable_frames;
+        let free = self.free_frames;
+        let used = total.saturating_sub(free);
+        FrameStats { total, used, free }
     }
 }
 
 static FRAME_ALLOCATOR: SpinLock<FrameAllocator> = SpinLock::new(FrameAllocator::empty());
 
-#[allow(dead_code)]
 pub fn alloc_frame() -> Option<u64> {
     FRAME_ALLOCATOR.lock().alloc_frame()
 }
@@ -269,6 +289,10 @@ pub fn alloc_zeroed_frame() -> Option<u64> {
 
 pub fn free_frame(phys: u64) {
     FRAME_ALLOCATOR.lock().free_frame(phys);
+}
+
+pub fn frame_stats() -> FrameStats {
+    FRAME_ALLOCATOR.lock().stats()
 }
 
 /// Representasi satu tabel halaman 4 KiB (512 entri @ 64-bit).
@@ -442,14 +466,31 @@ pub fn init() {
         }
     };
 
-    let free_frames = FRAME_ALLOCATOR.lock().free_count();
+    let stats = frame_stats();
     println!(
-        "mem: frame allocator ready (bitmap {} bytes at 0x{:x}, {} free frames / {} KiB)",
-        bitmap_bytes,
-        bitmap_phys,
-        free_frames,
-        (free_frames as u64 * PAGE_SIZE) / 1024
+        "mem: frame allocator ready (bitmap {} bytes at 0x{:x})",
+        bitmap_bytes, bitmap_phys
     );
+    println!(
+        "mem: frames total {}, used {}, free {} ({} KiB free)",
+        stats.total,
+        stats.used,
+        stats.free,
+        (stats.free as u64 * PAGE_SIZE) / 1024
+    );
+
+    // Uji alokasi dan pembebasan frame fisik berulang kali tanpa panic.
+    let mut test_frames = [0u64; 4];
+    for slot in &mut test_frames {
+        if let Some(frame) = alloc_frame() {
+            *slot = frame;
+        }
+    }
+    for &frame in &test_frames {
+        if frame != 0 {
+            free_frame(frame);
+        }
+    }
 
     let kernel_space = AddressSpace::current();
     println!("mem: kernel PML4 at 0x{:x}", kernel_space.pml4_phys);
