@@ -22,6 +22,8 @@ pub const SYS_EXEC: u64 = 6;
 pub const SYS_WAIT: u64 = 7;
 /// getpid() -> pid.
 pub const SYS_GETPID: u64 = 8;
+/// pipe(fds) -> 0; menulis fd baca dan fd tulis ke `fds`.
+pub const SYS_PIPE: u64 = 9;
 
 pub const FD_STDIN: u64 = 0;
 pub const FD_STDOUT: u64 = 1;

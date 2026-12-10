@@ -7,7 +7,7 @@ use core::arch::asm;
 
 use shared::{
     Errno, FD_STDERR, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETPID, SYS_OPEN,
-    SYS_READ, SYS_WAIT, SYS_WRITE,
+    SYS_PIPE, SYS_READ, SYS_WAIT, SYS_WRITE,
 };
 
 use crate::console;
@@ -105,6 +105,7 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
         SYS_READ => sys_read(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         SYS_CLOSE => sys_close(frame.rdi),
         SYS_BRK => sys_brk(frame.rdi),
+        SYS_PIPE => sys_pipe(frame.rdi, frame.cs),
         _ => errno(Errno::InvalidArgument),
     }
 }
@@ -114,9 +115,6 @@ fn errno(err: Errno) -> u64 {
 }
 
 fn sys_write(fd: u64, buf: u64, len: u64, cs: u64) -> u64 {
-    if fd != FD_STDOUT && fd != FD_STDERR {
-        return errno(Errno::BadFileDescriptor);
-    }
     if len > MAX_WRITE {
         return errno(Errno::InvalidArgument);
     }
@@ -128,8 +126,14 @@ fn sys_write(fd: u64, buf: u64, len: u64, cs: u64) -> u64 {
     }
 
     let bytes = unsafe { core::slice::from_raw_parts(buf as *const u8, len as usize) };
-    console::write_bytes(bytes);
-    len
+    if fd == FD_STDOUT || fd == FD_STDERR {
+        console::write_bytes(bytes);
+        return len;
+    }
+    match crate::task::fd_write(fd, bytes) {
+        Ok(written) => written as u64,
+        Err(err) => errno(err),
+    }
 }
 
 fn user_str(ptr: u64, len: u64, cs: u64) -> Option<&'static str> {
@@ -204,6 +208,21 @@ fn sys_read(fd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
         Ok(read) => read as u64,
         Err(err) => errno(err),
     }
+}
+
+fn sys_pipe(ptr: u64, cs: u64) -> u64 {
+    if cs & 0x3 == 0x3 && (ptr >= 0x0000_8000_0000_0000 || !ptr.is_multiple_of(8)) {
+        return errno(Errno::InvalidArgument);
+    }
+    let Some((read_fd, write_fd)) = crate::pipe::create() else {
+        return errno(Errno::OutOfMemory);
+    };
+    unsafe {
+        let out = ptr as *mut u64;
+        core::ptr::write_unaligned(out, read_fd);
+        core::ptr::write_unaligned(out.add(1), write_fd);
+    }
+    0
 }
 
 fn sys_close(fd: u64) -> u64 {
