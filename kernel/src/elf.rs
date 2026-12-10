@@ -14,7 +14,7 @@ pub const USER_BASE: u64 = 0x40_0000;
 pub const USER_STACK_TOP: u64 = 0x80_0000;
 
 const USER_STACK_PAGES: u64 = 4;
-const PATH_INIT: &str = "/boot/nazo/init";
+const PATH_INIT: &str = "/bin/init";
 
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
@@ -275,8 +275,8 @@ fn read_u32(space: &AddressSpace, virt: u64) -> u32 {
 }
 
 pub fn init() {
-    let Some(module) = boot::find_module(PATH_INIT) else {
-        println!("elf: modul {} tidak ditemukan", PATH_INIT);
+    let Some(data) = crate::fs::find(PATH_INIT) else {
+        println!("elf: {} tidak ada di ramfs", PATH_INIT);
         return;
     };
     let Some(mut space) = AddressSpace::new_user() else {
@@ -284,10 +284,10 @@ pub fn init() {
         return;
     };
 
-    let image = match load(module.data, &mut space) {
+    let image = match load(data, &mut space) {
         Ok(image) => image,
         Err(err) => {
-            println!("elf: gagal memuat {}: {}", module.path, err);
+            println!("elf: gagal memuat {}: {}", PATH_INIT, err);
             space.destroy();
             return;
         }
@@ -295,7 +295,7 @@ pub fn init() {
 
     println!(
         "elf: {} dimuat entry=0x{:x} stack=0x{:x} {} segmen {} halaman {} relokasi awal=0x{:x}",
-        module.path,
+        PATH_INIT,
         image.entry,
         image.stack_top,
         image.segments,
@@ -316,6 +316,7 @@ pub fn init() {
         space.destroy();
         return;
     };
+    crate::task::mark_init(id);
     crate::task::yield_now();
     while !crate::task::is_finished(id) {
         crate::task::yield_now();
