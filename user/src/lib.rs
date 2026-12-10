@@ -15,9 +15,9 @@ use core::fmt::{self, Write};
 
 pub use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
-    SYS_GETARGS, SYS_GETPID, SYS_LOG, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_POLL, SYS_READ,
-    SYS_READDIR, SYS_SEEK, SYS_SLEEP, SYS_SPAWN, SYS_STAT, SYS_SYNC, SYS_TIME, SYS_UNLINK,
-    SYS_WAIT, SYS_WRITE, SysResult,
+    SYS_GETARGS, SYS_GETPID, SYS_KILL, SYS_LOG, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_POLL, SYS_READ,
+    SYS_READDIR, SYS_SEEK, SYS_SET_FG, SYS_SLEEP, SYS_SPAWN, SYS_STAT, SYS_SYNC, SYS_TIME,
+    SYS_UNLINK, SYS_WAIT, SYS_WRITE, SysResult,
 };
 
 fn decode(raw: u64) -> SysResult {
@@ -244,6 +244,14 @@ pub fn log_read(kind: u64, offset: u64, buffer: &mut [u8]) -> SysResult {
         buffer.as_mut_ptr() as u64,
         buffer.len() as u64,
     )
+}
+
+pub fn kill(pid: usize) -> SysResult {
+    syscall2(SYS_KILL, pid as u64, 2)
+}
+
+pub fn set_foreground(pid: usize) -> SysResult {
+    syscall2(SYS_SET_FG, pid as u64, 0)
 }
 
 pub fn sleep(ms: u64) -> SysResult {

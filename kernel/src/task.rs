@@ -1,5 +1,5 @@
 use core::arch::{asm, naked_asm};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::mem;
 use crate::println;
@@ -140,10 +140,15 @@ static mut PENDING_FREE: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut PENDING_LEN: usize = 0;
 static mut USER_ENTRY: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut USER_STACK: [u64; MAX_TASKS] = [0; MAX_TASKS];
-static mut STACKS: [[u8; STACK_SIZE]; MAX_TASKS] = [[0; STACK_SIZE]; MAX_TASKS];
+#[repr(align(16))]
+struct KernelStack([u8; STACK_SIZE]);
+
+static mut STACKS: [KernelStack; MAX_TASKS] = [const { KernelStack([0; STACK_SIZE]) }; MAX_TASKS];
 static mut CURRENT_TASK: usize = 0;
 static SCHEDULER_READY: AtomicBool = AtomicBool::new(false);
 static CONTEXT_SWITCHES: AtomicU64 = AtomicU64::new(0);
+static FOREGROUND: AtomicUsize = AtomicUsize::new(0);
+static INTERRUPT_PENDING: AtomicBool = AtomicBool::new(false);
 
 #[unsafe(naked)]
 unsafe extern "C" fn switch_context(_old: *mut Context, _new: *const Context) {
@@ -302,7 +307,7 @@ fn spawn_in(
                 if !matches!(TASKS[id].state, TaskState::Unused) {
                     continue;
                 }
-                let stack_top = core::ptr::addr_of!(STACKS[id]) as u64 + STACK_SIZE as u64;
+                let stack_top = core::ptr::addr_of!(STACKS[id].0) as u64 + STACK_SIZE as u64;
 
                 let rsp = (stack_top - 8) as *mut u64;
                 *rsp = task_trampoline as *const () as u64;
@@ -384,7 +389,7 @@ fn schedule_locked() {
         CURRENT_TASK = next;
         CONTEXT_SWITCHES.fetch_add(1, Ordering::Relaxed);
 
-        let next_rsp0 = core::ptr::addr_of!(STACKS[next]) as u64 + STACK_SIZE as u64;
+        let next_rsp0 = core::ptr::addr_of!(STACKS[next].0) as u64 + STACK_SIZE as u64;
         crate::cpu::set_kernel_stack(next_rsp0);
 
         let next_pml4 = TASKS[next].pml4;
@@ -416,6 +421,51 @@ pub fn is_finished(id: usize) -> bool {
     id < MAX_TASKS && unsafe { matches!(TASKS[id].state, TaskState::Zombie | TaskState::Unused) }
 }
 
+pub fn set_foreground(pid: usize) -> bool {
+    if pid >= MAX_TASKS {
+        return false;
+    }
+    FOREGROUND.store(pid, Ordering::Relaxed);
+    true
+}
+
+pub fn request_interrupt() {
+    INTERRUPT_PENDING.store(true, Ordering::Relaxed);
+}
+
+pub fn kill(pid: usize, code: u64) -> bool {
+    if pid == 0 || pid >= MAX_TASKS {
+        return false;
+    }
+    if pid == unsafe { CURRENT_TASK } {
+        exit_current(code);
+    }
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        if matches!((*tasks)[pid].state, TaskState::Unused | TaskState::Zombie) {
+            return false;
+        }
+        release_fds(pid);
+        let pml4 = (*tasks)[pid].pml4;
+        if pml4 != 0 && KERNEL_PML4 != 0 && pml4 != KERNEL_PML4 {
+            queue_pending_free(pml4);
+        }
+        (*tasks)[pid].state = TaskState::Zombie;
+        (*tasks)[pid].exit_code = code;
+        (*tasks)[pid].wake_at = 0;
+        for waiter in (*tasks).iter_mut() {
+            if waiter.waiting_for == pid && waiter.state == TaskState::Blocked {
+                waiter.waiting_for = 0;
+                waiter.state = TaskState::Ready;
+            }
+        }
+        if FOREGROUND.load(Ordering::Relaxed) == pid {
+            FOREGROUND.store(0, Ordering::Relaxed);
+        }
+        true
+    }
+}
+
 pub fn sleep_current(ms: u64) {
     let deadline = crate::cpu::uptime_ms().saturating_add(ms.min(60_000));
     unsafe {
@@ -427,6 +477,12 @@ pub fn sleep_current(ms: u64) {
 }
 
 pub fn on_timer_tick() {
+    if INTERRUPT_PENDING.swap(false, Ordering::Relaxed) {
+        let fg = FOREGROUND.load(Ordering::Relaxed);
+        if fg != 0 {
+            let _ = kill(fg, 130);
+        }
+    }
     let now = crate::cpu::uptime_ms();
     unsafe {
         let tasks = core::ptr::addr_of_mut!(TASKS);

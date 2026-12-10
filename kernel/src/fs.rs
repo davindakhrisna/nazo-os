@@ -17,7 +17,7 @@ pub fn files() -> impl Iterator<Item = RamFile> {
 
 const NODE_MAX: usize = 16;
 const NAME_MAX: usize = 24;
-const DATA_MAX: usize = 1024;
+const DATA_MAX: usize = 4096;
 
 struct Node {
     used: bool,
@@ -47,9 +47,9 @@ static FS_LOCK: SpinLock<()> = SpinLock::new(());
 static mut NODES: [Node; NODE_MAX] = [const { Node::empty() }; NODE_MAX];
 static mut ROOT_READY: bool = false;
 
-const SB_MAGIC: [u8; 8] = *b"NAZIFS01";
-const RECORD: usize = 1056;
-const TABLE_SECTORS: u16 = 33;
+const SB_MAGIC: [u8; 8] = *b"NAZIFS02";
+const RECORD: usize = 4128;
+const TABLE_SECTORS: u16 = 129;
 static mut TABLE: [u8; RECORD * NODE_MAX] = [0; RECORD * NODE_MAX];
 
 fn node(id: usize) -> Option<&'static mut Node> {

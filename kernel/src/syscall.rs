@@ -2,9 +2,9 @@ use core::arch::asm;
 
 use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
-    SYS_GETARGS, SYS_GETPID, SYS_LOG, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_POLL, SYS_READ,
-    SYS_READDIR, SYS_SEEK, SYS_SLEEP, SYS_SPAWN, SYS_STAT, SYS_SYNC, SYS_TIME, SYS_UNLINK,
-    SYS_WAIT, SYS_WRITE,
+    SYS_GETARGS, SYS_GETPID, SYS_KILL, SYS_LOG, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_POLL, SYS_READ,
+    SYS_READDIR, SYS_SEEK, SYS_SET_FG, SYS_SLEEP, SYS_SPAWN, SYS_STAT, SYS_SYNC, SYS_TIME,
+    SYS_UNLINK, SYS_WAIT, SYS_WRITE,
 };
 
 use crate::console;
@@ -123,6 +123,8 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
         SYS_LOG => sys_log(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         SYS_GETARGS => sys_getargs(frame.rdi, frame.rsi, frame.cs),
         SYS_SLEEP => sys_sleep(frame.rdi),
+        SYS_KILL => sys_kill(frame.rdi, frame.rsi),
+        SYS_SET_FG => sys_set_fg(frame.rdi),
         SYS_POLL => sys_poll(frame.rdi),
         SYS_READDIR => sys_readdir(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         _ => errno(Errno::InvalidArgument),
@@ -331,6 +333,22 @@ fn sys_log(cmd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
         0 => crate::logbuf::read_boot(offset, buffer) as u64,
         1 => crate::logbuf::read_timer(offset, buffer) as u64,
         _ => errno(Errno::InvalidArgument),
+    }
+}
+
+fn sys_kill(pid: u64, code: u64) -> u64 {
+    if crate::task::kill(pid as usize, code) {
+        0
+    } else {
+        errno(Errno::InvalidArgument)
+    }
+}
+
+fn sys_set_fg(pid: u64) -> u64 {
+    if crate::task::set_foreground(pid as usize) {
+        0
+    } else {
+        errno(Errno::InvalidArgument)
     }
 }
 

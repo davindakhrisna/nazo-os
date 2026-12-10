@@ -153,11 +153,16 @@ fn read_line(buf: &mut LineBuffer) -> Option<&str> {
     }
 }
 
-fn execute_builtin(cmd: &Command<'_>, cwd: &mut user::path::Cwd) -> Option<ExecOutcome> {
+fn execute_builtin(
+    cmd: &Command<'_>,
+    cwd: &mut user::path::Cwd,
+    jobs: &mut [usize; 8],
+    job_count: &mut usize,
+) -> Option<ExecOutcome> {
     match cmd.name {
         "help" => {
             if !cmd.args_slice().is_empty() {
-                return Some(execute_external(cmd));
+                return Some(execute_external(cmd, false, jobs, job_count));
             }
             user::println!("Perintah bawaan nazo-os shell:");
             user::println!("  help          Tampilkan daftar perintah");
@@ -166,6 +171,9 @@ fn execute_builtin(cmd: &Command<'_>, cwd: &mut user::path::Cwd) -> Option<ExecO
             user::println!("  echo [teks]   Cetak teks ke output");
             user::println!("  clear         Bersihkan layar terminal");
             user::println!("  exit [kode]   Keluar dari shell");
+            user::println!("  jobs          Daftar proses background");
+            user::println!("  kill <pid>    Hentikan proses");
+            user::println!("  <perintah> &  Jalankan di background");
             user::println!("Ketik `help --aplikasi` untuk daftar aplikasi CLI.");
             Some(ExecOutcome::Continue)
         }
@@ -194,6 +202,26 @@ fn execute_builtin(cmd: &Command<'_>, cwd: &mut user::path::Cwd) -> Option<ExecO
             user::print!("\x1b[2J\x1b[H");
             Some(ExecOutcome::Continue)
         }
+        "jobs" => {
+            if *job_count == 0 {
+                user::println!("(tidak ada job)");
+            }
+            for (index, pid) in jobs.iter().take(*job_count).enumerate() {
+                user::println!("[{}] {}", index, pid);
+            }
+            Some(ExecOutcome::Continue)
+        }
+        "kill" => {
+            let Some(pid) = cmd.args_slice().first().and_then(|arg| parse_u64(arg)) else {
+                user::eprint!("pakai: kill <pid>\n");
+                return Some(ExecOutcome::Continue);
+            };
+            match user::kill(pid as usize) {
+                Ok(_) => user::println!("kill: {} dihentikan", pid),
+                Err(err) => user::eprint!("kill: {}: {:?}\n", pid, err),
+            }
+            Some(ExecOutcome::Continue)
+        }
         "exit" => {
             let code = cmd
                 .args_slice()
@@ -206,7 +234,12 @@ fn execute_builtin(cmd: &Command<'_>, cwd: &mut user::path::Cwd) -> Option<ExecO
     }
 }
 
-fn execute_external(cmd: &Command<'_>) -> ExecOutcome {
+fn execute_external(
+    cmd: &Command<'_>,
+    background: bool,
+    jobs: &mut [usize; 8],
+    job_count: &mut usize,
+) -> ExecOutcome {
     let mut argbuf = [0u8; 128];
     let mut len = 0;
     for (index, arg) in cmd.args_slice().iter().enumerate() {
@@ -229,13 +262,20 @@ fn execute_external(cmd: &Command<'_>) -> ExecOutcome {
     };
     match result {
         Ok(pid) => {
-            if let Err(err) = user::wait(pid) {
-                user::eprint!(
-                    "sh: gagal menunggu '{}' (pid {}): {:?}\n",
-                    cmd.name,
-                    pid,
-                    err
-                );
+            if background {
+                user::println!("[{}] {}", *job_count, pid);
+                if *job_count < jobs.len() {
+                    jobs[*job_count] = pid as usize;
+                    *job_count += 1;
+                }
+                return ExecOutcome::Continue;
+            }
+            let _ = user::set_foreground(pid as usize);
+            let code = user::wait(pid).unwrap_or(u64::MAX);
+            let _ = user::set_foreground(0);
+            if code == 130 {
+                user::println!();
+                user::println!("sh: '{}' dihentikan (Ctrl+C)", cmd.name);
             }
         }
         Err(err) => {
@@ -245,7 +285,17 @@ fn execute_external(cmd: &Command<'_>) -> ExecOutcome {
     ExecOutcome::Continue
 }
 
-fn run_line(line: &str, cwd: &mut user::path::Cwd) -> ExecOutcome {
+fn run_line(
+    line: &str,
+    cwd: &mut user::path::Cwd,
+    jobs: &mut [usize; 8],
+    job_count: &mut usize,
+) -> ExecOutcome {
+    let trimmed = line.trim_end();
+    let (line, background) = match trimmed.strip_suffix('&') {
+        Some(rest) => (rest.trim_end(), true),
+        None => (trimmed, false),
+    };
     let Some(cmd) = parse_command(line) else {
         return ExecOutcome::Continue;
     };
@@ -253,11 +303,11 @@ fn run_line(line: &str, cwd: &mut user::path::Cwd) -> ExecOutcome {
         user::eprint!("sh: argumen lebih dari {} diabaikan\n", MAX_ARGS);
     }
 
-    if let Some(outcome) = execute_builtin(&cmd, cwd) {
+    if let Some(outcome) = execute_builtin(&cmd, cwd, jobs, job_count) {
         return outcome;
     }
 
-    execute_external(&cmd)
+    execute_external(&cmd, background, jobs, job_count)
 }
 
 fn main() {
@@ -266,6 +316,8 @@ fn main() {
 
     let mut cwd = user::path::Cwd::new();
     let mut line_buf = LineBuffer::new();
+    let mut jobs = [0usize; 8];
+    let mut job_count = 0usize;
     loop {
         user::print!("{}", PROMPT);
         let Some(line) = read_line(&mut line_buf) else {
@@ -276,7 +328,7 @@ fn main() {
             break;
         };
 
-        if let ExecOutcome::Exit(code) = run_line(line, &mut cwd) {
+        if let ExecOutcome::Exit(code) = run_line(line, &mut cwd, &mut jobs, &mut job_count) {
             user::exit(code);
         }
     }

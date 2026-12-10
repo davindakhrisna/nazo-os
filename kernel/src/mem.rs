@@ -451,6 +451,35 @@ impl AddressSpace {
         Ok(())
     }
 
+    pub fn map_page_keep(
+        &mut self,
+        virt: u64,
+        phys: u64,
+        page_flags: u64,
+    ) -> Result<(), &'static str> {
+        if !virt.is_multiple_of(PAGE_SIZE) || !phys.is_multiple_of(PAGE_SIZE) {
+            return Err("alamat tidak aligned ke 4 KiB");
+        }
+
+        let pml4_idx = ((virt >> 39) & 0x1FF) as usize;
+        let pdpt_idx = ((virt >> 30) & 0x1FF) as usize;
+        let pd_idx = ((virt >> 21) & 0x1FF) as usize;
+        let pt_idx = ((virt >> 12) & 0x1FF) as usize;
+
+        let intermediate_flags =
+            flags::PRESENT | flags::WRITABLE | (page_flags & flags::USER_ACCESSIBLE);
+
+        unsafe {
+            let pml4 = PageTable::from_phys(self.pml4_phys);
+            let pdpt = next_table_or_alloc(&mut pml4.entries[pml4_idx], intermediate_flags)?;
+            let pd = next_table_or_alloc(&mut pdpt.entries[pdpt_idx], intermediate_flags)?;
+            let pt = next_table_or_alloc(&mut pd.entries[pd_idx], intermediate_flags)?;
+            pt.entries[pt_idx] = (phys & ADDR_MASK) | page_flags | flags::PRESENT;
+            asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags));
+        }
+
+        Ok(())
+    }
     #[allow(dead_code)]
     pub fn unmap_page(&mut self, virt: u64) -> Option<u64> {
         let pml4_idx = ((virt >> 39) & 0x1FF) as usize;

@@ -48,6 +48,7 @@ pub(crate) unsafe extern "C" fn _start() -> ! {
     net::init();
     fb::status("driver");
     task::init();
+    let _ = task::spawn(net::probe_task);
     fb::status("scheduler");
     syscall::init();
     fb::status("syscall");

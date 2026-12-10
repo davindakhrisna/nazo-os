@@ -74,6 +74,81 @@ pub const COMMANDS: &[CommandInfo] = &[
         usage: "log --system | log --timer",
     },
     CommandInfo {
+        name: "rm",
+        summary: "Hapus file",
+        usage: "rm <file>...",
+    },
+    CommandInfo {
+        name: "cp",
+        summary: "Salin file",
+        usage: "cp <sumber> <tujuan>",
+    },
+    CommandInfo {
+        name: "mv",
+        summary: "Pindahkan/namai ulang file",
+        usage: "mv <sumber> <tujuan>",
+    },
+    CommandInfo {
+        name: "touch",
+        summary: "Buat file kosong",
+        usage: "touch <file>",
+    },
+    CommandInfo {
+        name: "head",
+        summary: "Tampilkan N baris awal",
+        usage: "head [n] <file>",
+    },
+    CommandInfo {
+        name: "tail",
+        summary: "Tampilkan N baris akhir",
+        usage: "tail [n] <file>",
+    },
+    CommandInfo {
+        name: "wc",
+        summary: "Hitung baris, kata, byte",
+        usage: "wc <file>",
+    },
+    CommandInfo {
+        name: "grep",
+        summary: "Cari teks dalam file",
+        usage: "grep <teks> <file>...",
+    },
+    CommandInfo {
+        name: "find",
+        summary: "Telusuri file secara rekursif",
+        usage: "find [path]",
+    },
+    CommandInfo {
+        name: "seq",
+        summary: "Cetak urutan angka",
+        usage: "seq [awal] akhir",
+    },
+    CommandInfo {
+        name: "sleep",
+        summary: "Tidur beberapa detik",
+        usage: "sleep <detik>",
+    },
+    CommandInfo {
+        name: "true",
+        summary: "Selalu sukses",
+        usage: "true",
+    },
+    CommandInfo {
+        name: "false",
+        summary: "Selalu gagal",
+        usage: "false",
+    },
+    CommandInfo {
+        name: "jobs",
+        summary: "Daftar proses background",
+        usage: "jobs",
+    },
+    CommandInfo {
+        name: "kill",
+        summary: "Hentikan proses",
+        usage: "kill <pid>",
+    },
+    CommandInfo {
         name: "sh",
         summary: "Shell nazo-os",
         usage: "sh",

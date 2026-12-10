@@ -37,6 +37,7 @@ struct KeyboardState {
     tail: usize,
     shift: bool,
     caps_lock: bool,
+    ctrl: bool,
     extended: bool,
 }
 
@@ -48,6 +49,7 @@ impl KeyboardState {
             tail: 0,
             shift: false,
             caps_lock: false,
+            ctrl: false,
             extended: false,
         }
     }
@@ -125,6 +127,9 @@ pub fn on_irq1() {
     }
 
     match make {
+        0x1D => {
+            kb.ctrl = pressed;
+        }
         0x2A | 0x36 => {
             kb.shift = pressed;
         }
@@ -149,6 +154,10 @@ pub fn on_irq1() {
                     kb.shift
                 };
                 let ch = if upper { US_SHIFT[idx as usize] } else { base };
+                if kb.ctrl && pressed && (ch == b'c' || ch == b'C') {
+                    crate::task::request_interrupt();
+                    return;
+                }
                 kb.push(KeyEvent {
                     code: KeyCode::Char(ch),
                     pressed,
