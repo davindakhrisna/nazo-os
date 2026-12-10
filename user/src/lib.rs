@@ -282,13 +282,29 @@ macro_rules! println {
     }};
 }
 
+pub trait Termination {
+    fn terminate(self) -> u64;
+}
+
+impl Termination for () {
+    fn terminate(self) -> u64 {
+        0
+    }
+}
+
+impl Termination for u64 {
+    fn terminate(self) -> u64 {
+        self
+    }
+}
+
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
         #[unsafe(no_mangle)]
         pub extern "C" fn _start() -> ! {
-            $main();
-            $crate::exit(0)
+            let code = $crate::Termination::terminate($main());
+            $crate::exit(code)
         }
     };
 }
@@ -303,11 +319,12 @@ fn alloc_error(layout: core::alloc::Layout) -> ! {
         layout.size(),
         layout.align()
     );
-    halt()
+    crate::exit(1)
 }
 
 #[cfg(not(test))]
 #[panic_handler]
-fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
-    halt()
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    crate::eprint!("user: panic {}\n", info);
+    crate::exit(1)
 }
