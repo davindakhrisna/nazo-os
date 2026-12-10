@@ -677,6 +677,14 @@ pub fn exit(_kode: u8) -> ! {
     crate::acpi::shutdown()
 }
 
+pub fn idle() -> ! {
+    loop {
+        unsafe {
+            asm!("sti; hlt", options(nomem, nostack));
+        }
+    }
+}
+
 pub fn halt_loop() -> ! {
     loop {
         unsafe {

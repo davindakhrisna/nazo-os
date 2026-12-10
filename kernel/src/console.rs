@@ -1,5 +1,7 @@
 use core::fmt::{self, Write};
 
+use crate::mem::SpinLock;
+
 const COM1: u16 = 0x3f8;
 
 pub(crate) unsafe fn outb(port: u16, value: u8) {
@@ -46,10 +48,13 @@ fn write_byte(byte: u8) {
     }
 }
 
+static SERIAL_LOCK: SpinLock<()> = SpinLock::new(());
+
 struct Serial;
 
 impl Write for Serial {
     fn write_str(&mut self, text: &str) -> fmt::Result {
+        let _guard = SERIAL_LOCK.lock();
         for byte in text.bytes() {
             if byte == b'\n' {
                 write_byte(b'\r');
@@ -63,6 +68,7 @@ impl Write for Serial {
 }
 
 pub fn write_bytes(bytes: &[u8]) {
+    let _guard = SERIAL_LOCK.lock();
     for &byte in bytes {
         write_byte(byte);
         crate::fb::put_byte(byte);

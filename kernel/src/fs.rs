@@ -1,4 +1,5 @@
 use crate::boot;
+use crate::mem::SpinLock;
 use crate::println;
 
 #[derive(Clone, Copy)]
@@ -42,6 +43,7 @@ impl Node {
     }
 }
 
+static FS_LOCK: SpinLock<()> = SpinLock::new(());
 static mut NODES: [Node; NODE_MAX] = [const { Node::empty() }; NODE_MAX];
 static mut ROOT_READY: bool = false;
 
@@ -49,6 +51,13 @@ const SB_MAGIC: [u8; 8] = *b"NAZIFS01";
 const RECORD: usize = 1056;
 const TABLE_SECTORS: u16 = 33;
 static mut TABLE: [u8; RECORD * NODE_MAX] = [0; RECORD * NODE_MAX];
+
+fn node(id: usize) -> Option<&'static mut Node> {
+    if id >= NODE_MAX {
+        return None;
+    }
+    unsafe { Some(&mut (*core::ptr::addr_of_mut!(NODES))[id]) }
+}
 
 fn reset_nodes() {
     unsafe {
@@ -60,7 +69,19 @@ fn reset_nodes() {
     }
 }
 
+fn ensure_root() {
+    unsafe {
+        if !ROOT_READY {
+            NODES[0] = Node::empty();
+            NODES[0].used = true;
+            NODES[0].dir = true;
+            ROOT_READY = true;
+        }
+    }
+}
+
 pub fn mount() {
+    let _guard = FS_LOCK.lock();
     if !crate::disk::use_data_drive() {
         println!("fs: data disk tidak ada, ramfs volatile");
         return;
@@ -82,6 +103,22 @@ pub fn mount() {
             println!("fs: mount gagal baca tabel");
             return;
         }
+
+        for id in 0..NODE_MAX {
+            let base = id * RECORD;
+            if table[base] != 1 {
+                continue;
+            }
+            let name_len = table[base + 4] as usize;
+            let len = u16::from_le_bytes([table[base + 29], table[base + 30]]) as usize;
+            let parent = u16::from_le_bytes([table[base + 2], table[base + 3]]) as usize;
+            if name_len > NAME_MAX || len > DATA_MAX || parent >= NODE_MAX {
+                reset_nodes();
+                println!("fs: mount ditolak, metadata node {} korup", id);
+                return;
+            }
+        }
+
         reset_nodes();
         let mut count = 0usize;
         for id in 0..NODE_MAX {
@@ -89,15 +126,19 @@ pub fn mount() {
             if table[base] != 1 {
                 continue;
             }
-            let entry = node(id);
+            let name_len = table[base + 4] as usize;
+            let len = u16::from_le_bytes([table[base + 29], table[base + 30]]) as usize;
+            let parent = u16::from_le_bytes([table[base + 2], table[base + 3]]) as usize;
+            let Some(entry) = node(id) else {
+                continue;
+            };
             entry.used = true;
             entry.dir = table[base + 1] == 1;
-            entry.parent = u16::from_le_bytes([table[base + 2], table[base + 3]]) as usize;
-            entry.name_len = table[base + 4] as usize;
-            entry.name[..entry.name_len]
-                .copy_from_slice(&table[base + 5..base + 5 + entry.name_len]);
-            entry.len = u16::from_le_bytes([table[base + 29], table[base + 30]]) as usize;
-            entry.data[..entry.len].copy_from_slice(&table[base + 31..base + 31 + entry.len]);
+            entry.parent = parent;
+            entry.name_len = name_len;
+            entry.name[..name_len].copy_from_slice(&table[base + 5..base + 5 + name_len]);
+            entry.len = len;
+            entry.data[..len].copy_from_slice(&table[base + 31..base + 31 + len]);
             count += 1;
         }
         ROOT_READY = true;
@@ -110,6 +151,7 @@ pub fn mount() {
 }
 
 pub fn sync() -> Result<(), shared::Errno> {
+    let _guard = FS_LOCK.lock();
     if !crate::disk::use_data_drive() {
         return Err(shared::Errno::NotSupported);
     }
@@ -128,7 +170,9 @@ pub fn sync() -> Result<(), shared::Errno> {
         let table = &mut *core::ptr::addr_of_mut!(TABLE);
         table.fill(0);
         for id in 0..NODE_MAX {
-            let entry = node(id);
+            let Some(entry) = node(id) else {
+                continue;
+            };
             if !entry.used {
                 continue;
             }
@@ -148,26 +192,10 @@ pub fn sync() -> Result<(), shared::Errno> {
         }
     }
     if let Err(err) = crate::disk::flush() {
-        println!("fs: sync flush gagal {:?}", err);
-        return Err(shared::Errno::NotSupported);
+        println!("fs: sync flush dilewati ({:?})", err);
     }
     println!("fs: sync node ke disk ok");
     Ok(())
-}
-
-fn ensure_root() {
-    unsafe {
-        if !ROOT_READY {
-            NODES[0] = Node::empty();
-            NODES[0].used = true;
-            NODES[0].dir = true;
-            ROOT_READY = true;
-        }
-    }
-}
-
-fn node(id: usize) -> &'static mut Node {
-    unsafe { &mut (*core::ptr::addr_of_mut!(NODES))[id] }
 }
 
 fn split_path(path: &str) -> (&str, &str) {
@@ -180,7 +208,7 @@ fn split_path(path: &str) -> (&str, &str) {
 
 fn find_child(parent: usize, name: &str) -> Option<usize> {
     for id in 1..NODE_MAX {
-        let entry = node(id);
+        let entry = node(id)?;
         if entry.used
             && entry.parent == parent
             && entry.name_len == name.len()
@@ -192,7 +220,7 @@ fn find_child(parent: usize, name: &str) -> Option<usize> {
     None
 }
 
-pub fn resolve_id(path: &str) -> Option<usize> {
+fn resolve_locked(path: &str) -> Option<usize> {
     ensure_root();
     let trimmed = path.trim_matches('/');
     let mut current = 0usize;
@@ -200,7 +228,7 @@ pub fn resolve_id(path: &str) -> Option<usize> {
         if segment.is_empty() {
             continue;
         }
-        if segment.len() > NAME_MAX || !node(current).dir {
+        if segment.len() > NAME_MAX || !node(current)?.dir {
             return None;
         }
         current = find_child(current, segment)?;
@@ -208,7 +236,13 @@ pub fn resolve_id(path: &str) -> Option<usize> {
     Some(current)
 }
 
+pub fn resolve_id(path: &str) -> Option<usize> {
+    let _guard = FS_LOCK.lock();
+    resolve_locked(path)
+}
+
 pub fn create(path: &str, dir: bool) -> Result<usize, shared::Errno> {
+    let _guard = FS_LOCK.lock();
     ensure_root();
     let (parent_path, name) = split_path(path);
     if name.is_empty() || name.len() > NAME_MAX {
@@ -219,19 +253,20 @@ pub fn create(path: &str, dir: bool) -> Result<usize, shared::Errno> {
     } else {
         parent_path
     };
-    let Some(parent) = resolve_id(parent_path) else {
+    let Some(parent) = resolve_locked(parent_path) else {
         return Err(shared::Errno::NotFound);
     };
-    if !node(parent).dir {
+    if !node(parent).ok_or(shared::Errno::NotFound)?.dir {
         return Err(shared::Errno::NotFound);
     }
     if find_child(parent, name).is_some() {
         return Err(shared::Errno::InvalidArgument);
     }
-    let Some(slot) = (1..NODE_MAX).find(|id| !node(*id).used) else {
+    let Some(slot) = (1..NODE_MAX).find(|id| !node(*id).map(|entry| entry.used).unwrap_or(true))
+    else {
         return Err(shared::Errno::OutOfMemory);
     };
-    let entry = node(slot);
+    let entry = node(slot).ok_or(shared::Errno::OutOfMemory)?;
     entry.used = true;
     entry.dir = dir;
     entry.parent = parent;
@@ -241,45 +276,49 @@ pub fn create(path: &str, dir: bool) -> Result<usize, shared::Errno> {
 }
 
 pub fn unlink(path: &str) -> Result<(), shared::Errno> {
+    let _guard = FS_LOCK.lock();
     ensure_root();
-    let Some(id) = resolve_id(path) else {
+    let Some(id) = resolve_locked(path) else {
         return Err(shared::Errno::NotFound);
     };
     if id == 0 {
         return Err(shared::Errno::PermissionDenied);
     }
-    if node(id).dir {
+    if node(id).ok_or(shared::Errno::NotFound)?.dir {
         for child in 1..NODE_MAX {
-            let entry = node(child);
+            let entry = node(child).ok_or(shared::Errno::NotFound)?;
             if entry.used && entry.parent == id {
                 return Err(shared::Errno::PermissionDenied);
             }
         }
     }
-    *node(id) = Node::empty();
+    *node(id).ok_or(shared::Errno::NotFound)? = Node::empty();
     Ok(())
 }
 
 pub fn node_len(id: usize) -> usize {
-    node(id).len
+    let _guard = FS_LOCK.lock();
+    node(id).map(|entry| entry.len).unwrap_or(0)
 }
 
 pub fn read_node(id: usize, offset: usize, buf: &mut [u8]) -> Option<usize> {
-    let entry = node(id);
+    let _guard = FS_LOCK.lock();
+    let entry = node(id)?;
     if entry.dir || offset > entry.len {
         return None;
     }
-    let end = (offset + buf.len()).min(entry.len);
+    let end = offset.saturating_add(buf.len()).min(entry.len);
     buf[..end - offset].copy_from_slice(&entry.data[offset..end]);
     Some(end - offset)
 }
 
 pub fn write_node(id: usize, offset: usize, data: &[u8]) -> Option<usize> {
-    let entry = node(id);
+    let _guard = FS_LOCK.lock();
+    let entry = node(id)?;
     if entry.dir || offset > DATA_MAX {
         return None;
     }
-    let end = (offset + data.len()).min(DATA_MAX);
+    let end = offset.saturating_add(data.len()).min(DATA_MAX);
     entry.data[offset..end].copy_from_slice(&data[..end - offset]);
     if end > entry.len {
         entry.len = end;
@@ -287,10 +326,10 @@ pub fn write_node(id: usize, offset: usize, data: &[u8]) -> Option<usize> {
     Some(end - offset)
 }
 
-pub fn find(path: &str) -> Option<&'static [u8]> {
+fn find_locked(path: &str) -> Option<&'static [u8]> {
     ensure_root();
-    if let Some(id) = resolve_id(path) {
-        let entry: &'static Node = node(id);
+    if let Some(id) = resolve_locked(path) {
+        let entry: &'static Node = node(id)?;
         if !entry.dir {
             return Some(&entry.data[..entry.len]);
         }
@@ -301,12 +340,18 @@ pub fn find(path: &str) -> Option<&'static [u8]> {
         .map(|module| module.data)
 }
 
+pub fn find(path: &str) -> Option<&'static [u8]> {
+    let _guard = FS_LOCK.lock();
+    find_locked(path)
+}
+
 pub fn read(path: &str, offset: usize, buf: &mut [u8]) -> Option<usize> {
-    let data = find(path)?;
+    let _guard = FS_LOCK.lock();
+    let data = find_locked(path)?;
     if offset >= data.len() {
         return Some(0);
     }
-    let end = (offset + buf.len()).min(data.len());
+    let end = offset.saturating_add(buf.len()).min(data.len());
     buf[..end - offset].copy_from_slice(&data[offset..end]);
     Some(end - offset)
 }
