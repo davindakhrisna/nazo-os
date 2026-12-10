@@ -80,6 +80,12 @@ impl IdtEntry {
             reserved: 0,
         }
     }
+
+    fn new_user(handler: u64) -> Self {
+        let mut entry = Self::new(handler, 0);
+        entry.type_attr = 0xEE; // Present, DPL=3, 64-bit Interrupt Gate
+        entry
+    }
 }
 
 static mut IDT: [IdtEntry; 256] = [IdtEntry::missing(); 256];
@@ -133,6 +139,15 @@ fn init_tss() {
 }
 
 /// Memperbarui `TSS.rsp0` dengan puncak stack kernel milik process yang sedang berjalan.
+pub fn install_syscall_gate(handler: u64) {
+    unsafe {
+        core::ptr::write(
+            core::ptr::addr_of_mut!(IDT[crate::syscall::VECTOR]),
+            IdtEntry::new_user(handler),
+        );
+    }
+}
+
 pub fn set_kernel_stack(rsp0: u64) {
     unsafe {
         TSS.rsp[0] = rsp0;

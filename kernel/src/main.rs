@@ -47,6 +47,7 @@ pub unsafe extern "C" fn _start() -> ! {
     disk::init();
     net::init();
     task::init();
+    syscall::init();
     elf::init();
 
     println!("----------------------------------------");
