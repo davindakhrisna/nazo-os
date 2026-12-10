@@ -9,8 +9,12 @@ static TICKS: AtomicU64 = AtomicU64::new(0);
 
 const KODE: u64 = 0x00af_9a00_0000_ffff;
 const DATA: u64 = 0x00cf_9200_0000_ffff;
+const KODE_USER: u64 = 0x00af_fa00_0000_ffff;
+const DATA_USER: u64 = 0x00cf_f200_0000_ffff;
+const SELEKTOR_USER_KODE: u16 = 0x2b;
+const SELEKTOR_USER_DATA: u16 = 0x33;
 
-static mut GDT: [u64; 5] = [0, KODE, DATA, 0, 0];
+static mut GDT: [u64; 7] = [0, KODE, DATA, 0, 0, KODE_USER, DATA_USER];
 
 #[repr(C, packed)]
 struct DescriptorTablePointer {
@@ -151,6 +155,36 @@ pub fn install_syscall_gate(handler: u64) {
 pub fn set_kernel_stack(rsp0: u64) {
     unsafe {
         TSS.rsp[0] = rsp0;
+    }
+}
+
+/// Masuk ke CPL 3 lewat `iretq` dengan stack dan entry point program user.
+///
+/// # Safety
+///
+/// `entry` harus sudah termap di address space aktif dan `stack` harus
+/// menunjuk halaman user yang valid.
+pub unsafe fn enter_user(entry: u64, stack: u64) -> ! {
+    unsafe {
+        asm!(
+            "mov ds, {user_sel:x}",
+            "mov es, {user_sel:x}",
+            "mov fs, {user_sel:x}",
+            "mov gs, {user_sel:x}",
+            "push {ss}",
+            "push {rsp}",
+            "push {rflags}",
+            "push {cs}",
+            "push {rip}",
+            "iretq",
+            user_sel = in(reg) SELEKTOR_USER_DATA,
+            ss = in(reg) SELEKTOR_USER_DATA as u64,
+            rsp = in(reg) stack,
+            rflags = in(reg) 0x202u64,
+            cs = in(reg) SELEKTOR_USER_KODE as u64,
+            rip = in(reg) entry,
+            options(noreturn),
+        );
     }
 }
 
@@ -430,7 +464,7 @@ pub fn init() {
     let base = core::ptr::addr_of!(GDT) as u64;
 
     let pointer = DescriptorTablePointer {
-        limit: (core::mem::size_of::<[u64; 5]>() - 1) as u16,
+        limit: (core::mem::size_of::<[u64; 7]>() - 1) as u16,
         base,
     };
 
@@ -476,7 +510,7 @@ pub fn init() {
 
     println!(
         "gdt: loaded, {} entri, cs={:#x} ss={:#x}, tss=0x18",
-        core::mem::size_of::<[u64; 5]>() / core::mem::size_of::<u64>(),
+        core::mem::size_of::<[u64; 7]>() / core::mem::size_of::<u64>(),
         cs,
         ss
     );

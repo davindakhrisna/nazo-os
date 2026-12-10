@@ -284,19 +284,45 @@ pub fn init() {
         return;
     };
 
-    match load(module.data, &mut space) {
-        Ok(image) => println!(
-            "elf: {} dimuat entry=0x{:x} stack=0x{:x} {} segmen {} halaman {} relokasi awal=0x{:x}",
-            module.path,
-            image.entry,
-            image.stack_top,
-            image.segments,
-            image.pages,
-            image.relocations,
-            read_u32(&space, image.entry)
-        ),
-        Err(err) => println!("elf: gagal memuat {}: {}", module.path, err),
-    }
+    let image = match load(module.data, &mut space) {
+        Ok(image) => image,
+        Err(err) => {
+            println!("elf: gagal memuat {}: {}", module.path, err);
+            space.destroy();
+            return;
+        }
+    };
 
-    mem::free_frame(space.pml4_phys);
+    println!(
+        "elf: {} dimuat entry=0x{:x} stack=0x{:x} {} segmen {} halaman {} relokasi awal=0x{:x}",
+        module.path,
+        image.entry,
+        image.stack_top,
+        image.segments,
+        image.pages,
+        image.relocations,
+        read_u32(&space, image.entry)
+    );
+
+    let pml4 = space.pml4_phys;
+    unsafe {
+        core::arch::asm!("cli", options(nomem, nostack));
+    }
+    let Some(id) = crate::task::spawn_user(image.entry, image.stack_top, pml4) else {
+        unsafe {
+            core::arch::asm!("sti", options(nomem, nostack));
+        }
+        println!("elf: gagal membuat task user");
+        space.destroy();
+        return;
+    };
+    crate::task::yield_now();
+    while !crate::task::is_finished(id) {
+        crate::task::yield_now();
+    }
+    unsafe {
+        core::arch::asm!("sti", options(nomem, nostack));
+    }
+    println!("elf: task user {} selesai di Ring 3", id);
+    space.destroy();
 }
