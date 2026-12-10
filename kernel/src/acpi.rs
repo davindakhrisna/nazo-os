@@ -45,7 +45,7 @@ struct GenericAddressStructure {
 }
 
 #[repr(C, packed)]
-struct Fadt {
+struct FadtV1 {
     sdt: SdtHeader,
     firmware_ctrl: u32,
     dsdt: u32,
@@ -85,12 +85,6 @@ struct Fadt {
     iapc_boot_arch: u16,
     reserved2: u8,
     flags: u32,
-    reset_reg: GenericAddressStructure,
-    reset_value: u8,
-    arm_boot_arch: u16,
-    fadt_minor_version: u8,
-    x_firmware_ctrl: u64,
-    x_dsdt: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -273,18 +267,46 @@ pub fn init() {
     let fadt_virt = mem::phys_to_virt(fadt_phys);
     let sdt = unsafe { read_unaligned(fadt_virt as *const SdtHeader) };
     let fadt_len = sdt.length as usize;
+    if fadt_len < core::mem::size_of::<FadtV1>() {
+        println!("acpi: FADT terlalu pendek ({} byte), fallback ke QEMU debug port", fadt_len);
+        return;
+    }
 
-    let fadt = unsafe { read_unaligned(fadt_virt as *const Fadt) };
-    let dsdt_phys = if fadt_len >= 148 && fadt.x_dsdt != 0 {
-        fadt.x_dsdt
+    let fadt = unsafe { read_unaligned(fadt_virt as *const FadtV1) };
+    let x_dsdt = if fadt_len >= 148 {
+        unsafe { read_unaligned(fadt_virt.add(140) as *const u64) }
+    } else {
+        0
+    };
+    let dsdt_phys = if x_dsdt != 0 {
+        x_dsdt
     } else {
         fadt.dsdt as u64
     };
 
     let (slp_typa, slp_typb) = parse_s5_from_dsdt(dsdt_phys).unwrap_or((0, 0));
+    let (reset_reg, reset_value) = if fadt_len >= 129 {
+        unsafe {
+            (
+                read_unaligned(fadt_virt.add(116) as *const GenericAddressStructure),
+                read_unaligned(fadt_virt.add(128)),
+            )
+        }
+    } else {
+        (
+            GenericAddressStructure {
+                address_space: 0,
+                bit_width: 0,
+                bit_offset: 0,
+                access_size: 0,
+                address: 0,
+            },
+            0,
+        )
+    };
     let reset_supported = fadt_len >= 129
         && (fadt.flags & FADT_FLAG_RESET_REG_SUP) != 0
-        && fadt.reset_reg.address != 0;
+        && reset_reg.address != 0;
 
     let info = AcpiPowerInfo {
         pm1a_cnt_blk: fadt.pm1a_cnt_blk as u16,
@@ -294,8 +316,8 @@ pub fn init() {
         smi_cmd: fadt.smi_cmd as u16,
         acpi_enable: fadt.acpi_enable,
         reset_supported,
-        reset_reg: fadt.reset_reg,
-        reset_value: fadt.reset_value,
+        reset_reg,
+        reset_value,
     };
 
     unsafe {
