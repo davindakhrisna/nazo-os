@@ -182,7 +182,7 @@ fn user_path(ptr: u64, len: u64, cs: u64) -> Option<UserPath> {
 }
 
 const USER_HEAP_BASE: u64 = 0x0100_0000;
-const USER_HEAP_MAX: u64 = 0x4000_0000;
+const USER_HEAP_MAX: u64 = 0x0400_0000;
 
 fn sys_brk(addr: u64) -> u64 {
     let id = crate::task::current_id();
@@ -226,7 +226,7 @@ fn sys_open(ptr: u64, len: u64, flags: u64, cs: u64) -> u64 {
         let _ = crate::fs::create(path, false);
     }
     if let Some(node) = crate::fs::resolve_id(path)
-        && crate::fs::find(path).is_some()
+        && crate::fs::is_file(node)
     {
         return match crate::task::fd_open_node(node) {
             Ok(fd) => fd,
