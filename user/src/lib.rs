@@ -6,8 +6,12 @@
 //! berarti `Errno`.
 
 #![no_std]
+#![feature(alloc_error_handler)]
+
+extern crate alloc;
 
 pub mod calc;
+pub mod heap;
 pub mod help;
 pub mod history;
 pub mod io;
@@ -261,6 +265,16 @@ macro_rules! entry {
 #[cfg(not(test))]
 #[cfg(not(test))]
 #[cfg(not(test))]
+#[alloc_error_handler]
+fn alloc_error(layout: core::alloc::Layout) -> ! {
+    crate::eprint!(
+        "user: alokasi {} byte (align {}) gagal\n",
+        layout.size(),
+        layout.align()
+    );
+    halt()
+}
+
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {

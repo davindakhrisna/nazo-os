@@ -104,7 +104,7 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
         SYS_OPEN => sys_open(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         SYS_READ => sys_read(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         SYS_CLOSE => sys_close(frame.rdi),
-        SYS_BRK => errno(Errno::NotSupported),
+        SYS_BRK => sys_brk(frame.rdi),
         _ => errno(Errno::InvalidArgument),
     }
 }
@@ -141,6 +141,42 @@ fn user_str(ptr: u64, len: u64, cs: u64) -> Option<&'static str> {
     }
     let bytes = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
     core::str::from_utf8(bytes).ok()
+}
+
+const USER_HEAP_BASE: u64 = 0x0100_0000;
+const USER_HEAP_MAX: u64 = 0x4000_0000;
+
+fn sys_brk(addr: u64) -> u64 {
+    let id = crate::task::current_id();
+    let stored = crate::task::brk_of(id);
+    let current = if stored == 0 {
+        crate::task::set_brk(id, USER_HEAP_BASE);
+        USER_HEAP_BASE
+    } else {
+        stored
+    };
+
+    if addr == 0 || addr <= current {
+        return current;
+    }
+    if addr > USER_HEAP_MAX {
+        return current;
+    }
+
+    let mut space = crate::mem::AddressSpace {
+        pml4_phys: crate::task::pml4_of(id),
+    };
+    let flags =
+        crate::mem::flags::PRESENT | crate::mem::flags::WRITABLE | crate::mem::flags::NO_EXECUTE;
+    let mut page = (current + crate::mem::PAGE_SIZE - 1) & !(crate::mem::PAGE_SIZE - 1);
+    while page < addr {
+        if space.map_user(page, flags).is_err() {
+            break;
+        }
+        page += crate::mem::PAGE_SIZE;
+    }
+    crate::task::set_brk(id, page);
+    page
 }
 
 fn sys_open(ptr: u64, len: u64, _flags: u64, cs: u64) -> u64 {
