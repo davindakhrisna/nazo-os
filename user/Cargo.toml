@@ -15,5 +15,29 @@ path = "src/bin/init.rs"
 name = "sh"
 path = "src/bin/sh.rs"
 
+[[bin]]
+name = "calc"
+path = "src/bin/calc.rs"
+
+[[bin]]
+name = "help"
+path = "src/bin/help.rs"
+
 [dependencies]
 shared = { path = "../shared" }
+
+[[bin]]
+name = "sysinfo"
+path = "src/bin/sysinfo.rs"
+
+[[bin]]
+name = "ls"
+path = "src/bin/ls.rs"
+
+[[bin]]
+name = "htop"
+path = "src/bin/htop.rs"
+
+[[bin]]
+name = "cat"
+path = "src/bin/cat.rs"
