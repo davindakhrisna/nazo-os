@@ -37,3 +37,7 @@ path = "src/bin/ls.rs"
 [[bin]]
 name = "htop"
 path = "src/bin/htop.rs"
+
+[[bin]]
+name = "cat"
+path = "src/bin/cat.rs"
