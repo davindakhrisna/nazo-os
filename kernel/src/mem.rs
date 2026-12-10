@@ -325,6 +325,24 @@ impl AddressSpace {
         }
     }
 
+    /// Membuat PML4 kernel baru dengan menyalin mapping upper-half (entri 256..512)
+    /// dari CR3 Limine, sehingga kernel, HHDM, framebuffer, dan stack tetap terpetakan,
+    /// sementara lower-half (entri 0..256) dibiarkan kosong.
+    pub fn new_kernel() -> Option<Self> {
+        let new_pml4_phys = alloc_zeroed_frame()?;
+        let current = Self::current();
+
+        unsafe {
+            let src = PageTable::from_phys(current.pml4_phys);
+            let dst = PageTable::from_phys(new_pml4_phys);
+            dst.entries[256..512].copy_from_slice(&src.entries[256..512]);
+        }
+
+        Some(Self {
+            pml4_phys: new_pml4_phys,
+        })
+    }
+
     /// Membuat address space baru untuk proses user:
     /// - Mengalokasikan PML4 baru yang bersih.
     /// - Menyalin mapping upper-half kernel (entri 256..512) dari PML4 aktif.
@@ -396,8 +414,49 @@ impl AddressSpace {
         }
     }
 
+    /// Menerjemahkan alamat virtual menjadi alamat fisik menggunakan page table ini.
+    /// Mendukung halaman 4 KiB serta huge page 2 MiB / 1 GiB.
+    pub fn translate(&self, virt: u64) -> Option<u64> {
+        let pml4_idx = ((virt >> 39) & 0x1FF) as usize;
+        let pdpt_idx = ((virt >> 30) & 0x1FF) as usize;
+        let pd_idx = ((virt >> 21) & 0x1FF) as usize;
+        let pt_idx = ((virt >> 12) & 0x1FF) as usize;
+
+        unsafe {
+            let pml4 = PageTable::from_phys(self.pml4_phys);
+            let pdpt_entry = pml4.entries[pml4_idx];
+            if pdpt_entry & flags::PRESENT == 0 {
+                return None;
+            }
+            let pdpt = PageTable::from_phys(pdpt_entry & ADDR_MASK);
+
+            let pd_entry = pdpt.entries[pdpt_idx];
+            if pd_entry & flags::PRESENT == 0 {
+                return None;
+            }
+            if pd_entry & flags::HUGE_PAGE != 0 {
+                return Some((pd_entry & 0x000F_FFFF_C000_0000) | (virt & 0x3FFF_FFFF));
+            }
+            let pd = PageTable::from_phys(pd_entry & ADDR_MASK);
+
+            let pt_entry = pd.entries[pd_idx];
+            if pt_entry & flags::PRESENT == 0 {
+                return None;
+            }
+            if pt_entry & flags::HUGE_PAGE != 0 {
+                return Some((pt_entry & 0x000F_FFFF_FFE0_0000) | (virt & 0x1F_FFFF));
+            }
+            let pt = PageTable::from_phys(pt_entry & ADDR_MASK);
+
+            let page_entry = pt.entries[pt_idx];
+            if page_entry & flags::PRESENT == 0 {
+                return None;
+            }
+            Some((page_entry & ADDR_MASK) | (virt & 0xFFF))
+        }
+    }
+
     /// Mengaktifkan address space ini dengan memuat `pml4_phys` ke register `CR3`.
-    #[allow(dead_code)]
     pub unsafe fn activate(&self) {
         unsafe {
             asm!("mov cr3, {}", in(reg) self.pml4_phys, options(nostack, preserves_flags));
@@ -492,8 +551,20 @@ pub fn init() {
         }
     }
 
-    let kernel_space = AddressSpace::current();
-    println!("mem: kernel PML4 at 0x{:x}", kernel_space.pml4_phys);
+    let limine_space = AddressSpace::current();
+    println!("mem: Limine PML4 at 0x{:x}", limine_space.pml4_phys);
+
+    if let Some(kernel_space) = AddressSpace::new_kernel() {
+        unsafe {
+            kernel_space.activate();
+        }
+        let fn_virt = init as *const () as u64;
+        let fn_phys = kernel_space.translate(fn_virt).unwrap_or(0);
+        println!(
+            "mem: loaded kernel PML4 at 0x{:x} (init virt 0x{:x} -> phys 0x{:x})",
+            kernel_space.pml4_phys, fn_virt, fn_phys
+        );
+    }
 
     if let Some(user_space) = AddressSpace::new_user() {
         println!(
