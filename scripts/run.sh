@@ -249,6 +249,8 @@ smoke() {
 		"init: pointer liar -> Err(InvalidArgument)" \
 		"fb: uji ANSI" \
 		"init: persist dibuat" \
+		"user: fault vector" \
+		"init: anak fault keluar kode 142" \
 		"fs: sync node ke disk ok" \
 		"nazo-os: boot complete, halting" || status=1
 
