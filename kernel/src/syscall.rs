@@ -95,9 +95,13 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
     match frame.rax {
         SYS_WRITE => sys_write(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         SYS_EXIT => sys_exit(frame.rdi, frame.cs),
-        SYS_BRK | SYS_OPEN | SYS_READ | SYS_CLOSE | SYS_EXEC | SYS_WAIT | SYS_GETPID => {
-            errno(Errno::NotSupported)
-        }
+        SYS_GETPID => crate::task::current_id() as u64,
+        SYS_WAIT => match crate::task::wait_for(frame.rdi as usize) {
+            Some(code) => code,
+            None => errno(Errno::NotFound),
+        },
+        SYS_EXEC => sys_exec(frame, frame.rdi, frame.rsi),
+        SYS_BRK | SYS_OPEN | SYS_READ | SYS_CLOSE => errno(Errno::NotSupported),
         _ => errno(Errno::InvalidArgument),
     }
 }
@@ -125,10 +129,24 @@ fn sys_write(fd: u64, buf: u64, len: u64, cs: u64) -> u64 {
     len
 }
 
+fn sys_exec(frame: &mut Frame, ptr: u64, len: u64) -> u64 {
+    if len == 0 || len > 256 || (frame.cs & 0x3 == 0x3 && ptr >= 0x0000_8000_0000_0000) {
+        return errno(Errno::InvalidArgument);
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
+    let Ok(path) = core::str::from_utf8(bytes) else {
+        return errno(Errno::InvalidArgument);
+    };
+    match crate::elf::exec(frame, path) {
+        Ok(()) => 0,
+        Err(err) => errno(err),
+    }
+}
+
 fn sys_exit(code: u64, cs: u64) -> u64 {
     if cs & 0x3 == 0x3 {
         println!("user: exit({})", code);
-        crate::task::exit_current()
+        crate::task::exit_current(code)
     } else {
         println!("syscall: exit({}) dari kernel", code);
         crate::cpu::halt_loop()
