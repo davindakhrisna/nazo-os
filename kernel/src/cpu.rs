@@ -148,6 +148,7 @@ fn init_idt() {
         IDT[13] = IdtEntry::new(isr_gp as *const () as u64, 0);
         IDT[14] = IdtEntry::new(isr_pf as *const () as u64, 0);
         IDT[32] = IdtEntry::new(isr_irq0 as *const () as u64, 0);
+        IDT[33] = IdtEntry::new(isr_irq1 as *const () as u64, 0);
 
         let pointer = DescriptorTablePointer {
             limit: (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16,
@@ -237,6 +238,44 @@ extern "C" fn irq0_handler() {
     crate::task::on_timer_tick();
 }
 
+#[unsafe(naked)]
+unsafe extern "C" fn isr_irq1() {
+    naked_asm!(
+        "push rax",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "call {handler}",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rax",
+        "iretq",
+        handler = sym irq1_handler,
+    );
+}
+
+extern "C" fn irq1_handler() {
+    crate::keyboard::on_irq1();
+    if crate::apic::is_enabled() {
+        crate::apic::eoi();
+    } else {
+        unsafe {
+            outb(0x20, 0x20); // EOI ke Master PIC
+        }
+    }
+}
+
 fn init_pic() {
     unsafe {
         // ICW1: mulai inisialisasi (edge-triggered, cascade, ICW4)
@@ -251,8 +290,8 @@ fn init_pic() {
         // ICW4: mode 8086
         outb(0x21, 0x01);
         outb(0xA1, 0x01);
-        // Unmask hanya IRQ0 (timer), mask IRQ lainnya
-        outb(0x21, 0xFE);
+        // Unmask IRQ0 (timer) dan IRQ1 (keyboard), mask IRQ lainnya
+        outb(0x21, 0xFC);
         outb(0xA1, 0xFF);
     }
 }
