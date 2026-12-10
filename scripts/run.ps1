@@ -127,6 +127,10 @@ function Run-Qemu {
         $qemuArgs += @("-serial", "stdio", "-no-reboot")
     }
 
+    if ($env:FULLSCREEN -eq "1") {
+        $qemuArgs += "-full-screen"
+    }
+
     Write-Host "==> running QEMU (Ctrl+C to quit)"
     & qemu-system-x86_64 @qemuArgs
 }
@@ -196,10 +200,11 @@ $Command = if ($args.Count -gt 0) { $args[0] } else { "run" }
 switch ($Command) {
     "build" { Build-Project }
     "run" { Build-Project; New-Image; Run-Qemu }
+    "fullscreen" { $env:FULLSCREEN = "1"; Build-Project; New-Image; Run-Qemu }
     "smoke" { Build-Project; New-Image; Invoke-Smoke }
     "clean" { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue esp, ".cache/limine", "smoke.log" }
     default {
-        Write-Host "usage: ./scripts/run.ps1 [run|build|smoke|clean]"
+        Write-Host "usage: ./scripts/run.ps1 [run|fullscreen|build|smoke|clean]"
         exit 1
     }
 }
