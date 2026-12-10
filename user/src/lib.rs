@@ -8,6 +8,7 @@
 #![no_std]
 
 pub mod calc;
+pub mod history;
 pub mod tui;
 pub mod help;
 
@@ -255,6 +256,7 @@ macro_rules! entry {
     };
 }
 
+#[cfg(not(test))]
 #[cfg(not(test))]
 #[cfg(not(test))]
 #[panic_handler]
