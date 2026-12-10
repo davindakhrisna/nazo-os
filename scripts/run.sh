@@ -154,6 +154,10 @@ run_qemu() {
 		qemu_args+=(-serial stdio -no-reboot)
 	fi
 
+	if [[ "${FULLSCREEN:-0}" == "1" ]]; then
+		qemu_args+=(-full-screen)
+	fi
+
 	echo "==> running QEMU (Ctrl+C to quit)"
 	exec qemu-system-x86_64 "${qemu_args[@]}"
 }
@@ -255,6 +259,12 @@ run)
 	image
 	run_qemu
 	;;
+fullscreen)
+	FULLSCREEN=1
+	build
+	image
+	run_qemu
+	;;
 smoke)
 	build
 	image
@@ -264,7 +274,7 @@ clean)
 	rm -rf esp .cache/limine smoke.log
 	;;
 *)
-	echo "usage: $0 [run|build|smoke|clean]" >&2
+	echo "usage: $0 [run|fullscreen|build|smoke|clean]" >&2
 	exit 1
 	;;
 esac
