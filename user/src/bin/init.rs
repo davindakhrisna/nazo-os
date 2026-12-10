@@ -134,6 +134,24 @@ fn main() {
         user::unlink("/tmp/halo").is_ok()
     );
 
+    let mut persist = [0u8; 16];
+    match user::open("/persist", 0) {
+        Ok(fd) => {
+            let read = user::read(fd, &mut persist).unwrap_or(0) as usize;
+            let _ = user::close(fd);
+            let text = core::str::from_utf8(&persist[..read]).unwrap_or("?");
+            user::println!("init: persist ada {:?}", text);
+        }
+        Err(_) => {
+            if let Ok(fd) = user::open("/persist", 1) {
+                let _ = user::write(fd, b"nazo");
+                let _ = user::close(fd);
+            }
+            user::println!("init: persist dibuat");
+        }
+    }
+    user::println!("init: sync {:?}", user::sync());
+
     user::println!("init: menjalankan {}", SHELL_PATH);
     if let Err(err) = user::exec(SHELL_PATH) {
         user::eprint!("init: gagal menjalankan {}: {:?}\n", SHELL_PATH, err);

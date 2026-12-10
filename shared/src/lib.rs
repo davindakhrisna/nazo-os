@@ -26,6 +26,7 @@ pub const SYS_DUP: u64 = 13;
 pub const SYS_SPAWN: u64 = 14;
 pub const SYS_UNLINK: u64 = 15;
 pub const SYS_MKDIR: u64 = 16;
+pub const SYS_SYNC: u64 = 17;
 
 pub const FD_STDIN: u64 = 0;
 pub const FD_STDOUT: u64 = 1;
