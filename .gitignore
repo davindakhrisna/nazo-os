@@ -7,3 +7,4 @@ result
 /smoke.log
 /disk.img
 /smoke.log.*
+/serial.log

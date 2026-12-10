@@ -158,7 +158,8 @@ run_qemu() {
 		read -r -a extra <<<"$QEMU_ARGS"
 		qemu_args+=("${extra[@]}")
 	else
-		qemu_args+=(-serial stdio -no-reboot)
+		: >"$ROOT/serial.log"
+		qemu_args+=(-serial "file:$ROOT/serial.log" -no-reboot)
 	fi
 
 	if [[ "${FULLSCREEN:-0}" == "1" ]]; then
@@ -166,6 +167,7 @@ run_qemu() {
 	fi
 
 	echo "==> running QEMU (Ctrl+C to quit)"
+	echo "    serial: $ROOT/serial.log"
 	exec qemu-system-x86_64 "${qemu_args[@]}"
 }
 
