@@ -15,11 +15,20 @@ struct Console {
     param_count: usize,
     cursor_visible: bool,
     cursor_drawn: bool,
+    scale: u64,
 }
 
 static CONSOLE: SpinLock<Option<Console>> = SpinLock::new(None);
 
 impl Console {
+    fn cell_w(&self) -> u64 {
+        font::WIDTH as u64 * self.scale
+    }
+
+    fn cell_h(&self) -> u64 {
+        font::HEIGHT as u64 * self.scale
+    }
+
     fn pixel(&self, x: u64, y: u64, color: u32) {
         if x >= self.width || y >= self.height {
             return;
@@ -39,7 +48,7 @@ impl Console {
     }
 
     fn erase_line(&mut self) {
-        let rows = self.height.min(self.y.saturating_add(font::HEIGHT as u64));
+        let rows = self.height.min(self.y.saturating_add(self.cell_h()));
         for row in self.y..rows {
             for column in self.x..self.width {
                 self.pixel(column, row, 0);
@@ -48,8 +57,8 @@ impl Console {
     }
 
     fn fill_cell(&mut self, color: u32) {
-        for row in 0..font::HEIGHT as u64 {
-            for col in 0..font::WIDTH as u64 {
+        for row in 0..self.cell_h() {
+            for col in 0..self.cell_w() {
                 self.pixel(self.x + col, self.y + row, color);
             }
         }
@@ -123,10 +132,10 @@ impl Console {
                         } else {
                             0
                         };
-                        let max_y = self.height.saturating_sub(font::HEIGHT as u64);
-                        let max_x = self.width.saturating_sub(font::WIDTH as u64);
-                        self.y = (row as u64 * font::HEIGHT as u64).min(max_y);
-                        self.x = (col as u64 * font::WIDTH as u64).min(max_x);
+                        let max_y = self.height.saturating_sub(self.cell_h());
+                        let max_x = self.width.saturating_sub(self.cell_w());
+                        self.y = (row as u64 * self.cell_h()).min(max_y);
+                        self.x = (col as u64 * self.cell_w()).min(max_x);
                     }
                     b'K' => self.erase_line(),
                     _ => {}
@@ -139,14 +148,14 @@ impl Console {
         match byte {
             b'\n' => {
                 self.x = 0;
-                self.y += font::HEIGHT as u64;
+                self.y += self.cell_h();
             }
             b'\r' => self.x = 0,
             0x08 => {
-                if self.x >= font::WIDTH as u64 {
-                    self.x -= font::WIDTH as u64;
-                    for row in 0..font::HEIGHT as u64 {
-                        for col in 0..font::WIDTH as u64 {
+                if self.x >= self.cell_w() {
+                    self.x -= self.cell_w();
+                    for row in 0..self.cell_h() {
+                        for col in 0..self.cell_w() {
                             self.pixel(self.x + col, self.y + row, 0);
                         }
                     }
@@ -157,26 +166,34 @@ impl Console {
                 for (row, bits) in glyph.iter().enumerate() {
                     for col in 0..font::WIDTH as u8 {
                         if bits & (1 << (7 - col)) != 0 {
-                            self.pixel(self.x + col as u64, self.y + row as u64, 0x00ff_ffff);
+                            for dy in 0..self.scale {
+                                for dx in 0..self.scale {
+                                    self.pixel(
+                                        self.x + col as u64 * self.scale + dx,
+                                        self.y + row as u64 * self.scale + dy,
+                                        0x00ff_ffff,
+                                    );
+                                }
+                            }
                         }
                     }
                 }
-                self.x += font::WIDTH as u64;
-                if self.x + font::WIDTH as u64 > self.width {
+                self.x += self.cell_w();
+                if self.x + self.cell_w() > self.width {
                     self.x = 0;
-                    self.y += font::HEIGHT as u64;
+                    self.y += self.cell_h();
                 }
             }
             _ => {}
         }
 
-        if self.y + font::HEIGHT as u64 > self.height {
+        if self.y + self.cell_h() > self.height {
             self.scroll();
         }
     }
 
     fn scroll(&mut self) {
-        let line = font::HEIGHT as u64;
+        let line = self.cell_h();
         if self.height <= line {
             return;
         }
@@ -220,8 +237,9 @@ pub fn init() {
         return;
     };
 
-    if info.height < font::HEIGHT as u64
-        || info.width < font::WIDTH as u64
+    let scale = (info.height / 540).clamp(1, 3);
+    if info.height < font::HEIGHT as u64 * scale
+        || info.width < font::WIDTH as u64 * scale
         || info.pitch < info.width.saturating_mul(4)
     {
         crate::println!(
@@ -247,6 +265,7 @@ pub fn init() {
             param_count: 0,
             cursor_visible: false,
             cursor_drawn: false,
+            scale,
         });
     }
 
@@ -269,7 +288,7 @@ pub fn init() {
         screen.y = info.height / 3;
         screen.x = info
             .width
-            .saturating_sub(title.len() as u64 * font::WIDTH as u64)
+            .saturating_sub(title.len() as u64 * font::WIDTH as u64 * scale)
             / 2;
         for byte in title.bytes() {
             screen.put_char(byte);
@@ -279,7 +298,7 @@ pub fn init() {
         let version = "v0.1.0";
         screen.x = info
             .width
-            .saturating_sub(version.len() as u64 * font::WIDTH as u64)
+            .saturating_sub(version.len() as u64 * font::WIDTH as u64 * scale)
             / 2;
         for byte in version.bytes() {
             screen.put_char(byte);
@@ -295,11 +314,12 @@ pub fn init() {
 
     crate::println!("fb: uji ANSI 2J {} -> {} piksel", probe, cleared);
     crate::println!(
-        "fb: konsol {}x{} {}x{} karakter, splash {} piksel, mode {}",
+        "fb: konsol {}x{} {}x{} karakter (skala {}), splash {} piksel, mode {}",
         info.width,
         info.height,
-        info.width / font::WIDTH as u64,
-        info.height / font::HEIGHT as u64,
+        info.width / (font::WIDTH as u64 * scale),
+        info.height / (font::HEIGHT as u64 * scale),
+        scale,
         splash,
         "teks"
     );

@@ -161,6 +161,9 @@ run_qemu() {
 	else
 		: >"$ROOT/serial.log"
 		qemu_args+=(-serial "file:$ROOT/serial.log" -no-reboot)
+		if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && qemu-system-x86_64 -display help 2>/dev/null | grep -qx gtk; then
+			qemu_args+=(-display gtk,zoom-to-fit=on)
+		fi
 	fi
 
 	if [[ "${FULLSCREEN:-0}" == "1" ]]; then
