@@ -345,7 +345,7 @@ fn read_u32(space: &AddressSpace, virt: u64) -> u32 {
     u32::from_ne_bytes(raw)
 }
 
-pub fn spawn(path: &str) -> Result<usize, shared::Errno> {
+pub fn spawn(path: &str, args: &str) -> Result<usize, shared::Errno> {
     let Some(data) = crate::fs::find(path) else {
         return Err(shared::Errno::NotFound);
     };
@@ -360,7 +360,8 @@ pub fn spawn(path: &str) -> Result<usize, shared::Errno> {
         }
     };
     let pml4 = space.pml4_phys;
-    let Some(id) = crate::task::spawn_user(image.entry, image.stack_top, pml4) else {
+    let Some(id) = crate::task::spawn_user(image.entry, image.stack_top, pml4, args.as_bytes())
+    else {
         space.destroy();
         return Err(shared::Errno::OutOfMemory);
     };
@@ -464,7 +465,7 @@ pub fn init() {
     unsafe {
         core::arch::asm!("cli", options(nomem, nostack));
     }
-    let Some(id) = crate::task::spawn_user(image.entry, image.stack_top, pml4) else {
+    let Some(id) = crate::task::spawn_user(image.entry, image.stack_top, pml4, b"") else {
         unsafe {
             core::arch::asm!("sti", options(nomem, nostack));
         }
@@ -517,6 +518,9 @@ pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared:
     frame.rip = image.entry;
     frame.rsp = image.stack_top;
     old.destroy();
+    if path == "/sh" {
+        crate::console::begin_shell();
+    }
     if crate::fs::find("/poweroff").is_some() {
         crate::keyboard::inject(b"exit\n");
     }

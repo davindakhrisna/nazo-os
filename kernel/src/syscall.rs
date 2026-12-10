@@ -2,8 +2,8 @@ use core::arch::asm;
 
 use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
-    SYS_GETPID, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN, SYS_STAT, SYS_SYNC,
-    SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE,
+    SYS_GETARGS, SYS_GETPID, SYS_LOG, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN,
+    SYS_STAT, SYS_SYNC, SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE,
 };
 
 use crate::console;
@@ -119,6 +119,8 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
             Ok(()) => 0,
             Err(err) => errno(err),
         },
+        SYS_LOG => sys_log(frame.rdi, frame.rsi, frame.rdx, frame.cs),
+        SYS_GETARGS => sys_getargs(frame.rdi, frame.rsi, frame.cs),
         _ => errno(Errno::InvalidArgument),
     }
 }
@@ -298,13 +300,42 @@ fn sys_stat(ptr: u64, len: u64, out: u64, cs: u64) -> u64 {
 }
 
 fn sys_spawn(ptr: u64, len: u64, cs: u64) -> u64 {
-    let Some(path) = user_path(ptr, len, cs) else {
+    let Some(cmdline) = user_path(ptr, len, cs) else {
         return errno(Errno::InvalidArgument);
     };
-    match crate::elf::spawn(path.as_str()) {
+    let (path, args) = match cmdline.as_str().split_once('\0') {
+        Some((path, args)) => (path, args),
+        None => (cmdline.as_str(), ""),
+    };
+    if path.is_empty() {
+        return errno(Errno::InvalidArgument);
+    }
+    match crate::elf::spawn(path, args) {
         Ok(pid) => pid as u64,
         Err(err) => errno(err),
     }
+}
+
+fn sys_log(cmd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
+    if len == 0 || (cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, len, true)) {
+        return errno(Errno::InvalidArgument);
+    }
+    let buffer = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) };
+    let kind = cmd & 0xff;
+    let offset = (cmd >> 8) as usize;
+    match kind {
+        0 => crate::logbuf::read_boot(offset, buffer) as u64,
+        1 => crate::logbuf::read_timer(offset, buffer) as u64,
+        _ => errno(Errno::InvalidArgument),
+    }
+}
+
+fn sys_getargs(ptr: u64, len: u64, cs: u64) -> u64 {
+    if len == 0 || (cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, len, true)) {
+        return errno(Errno::InvalidArgument);
+    }
+    let buffer = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) };
+    crate::task::copy_args(buffer) as u64
 }
 
 fn sys_pipe(ptr: u64, cs: u64) -> u64 {

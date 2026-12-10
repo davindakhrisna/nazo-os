@@ -16,6 +16,7 @@ mod font;
 mod fs;
 mod heap;
 mod keyboard;
+mod logbuf;
 mod mem;
 mod net;
 mod pipe;

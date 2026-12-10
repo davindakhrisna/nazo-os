@@ -7,6 +7,7 @@ use shared::Errno;
 
 pub const MAX_TASKS: usize = 16;
 const MAX_CHILDREN: usize = 8;
+pub const ARGS_MAX: usize = 128;
 pub const MAX_FDS: usize = 8;
 const STACK_SIZE: usize = 16 * 1024;
 
@@ -105,6 +106,8 @@ struct Task {
     parent: usize,
     fds: [Fd; MAX_FDS],
     brk: u64,
+    args: [u8; ARGS_MAX],
+    args_len: usize,
     irq_mask: bool,
 }
 
@@ -121,6 +124,8 @@ impl Task {
             parent: 0,
             fds: [Fd::empty(); MAX_FDS],
             brk: 0,
+            args: [0; ARGS_MAX],
+            args_len: 0,
             irq_mask: false,
         }
     }
@@ -234,9 +239,9 @@ fn user_trampoline() {
     }
 }
 
-pub fn spawn_user(entry: u64, stack: u64, pml4: u64) -> Option<usize> {
+pub fn spawn_user(entry: u64, stack: u64, pml4: u64, args: &[u8]) -> Option<usize> {
     let parent = unsafe { CURRENT_TASK };
-    spawn_in(user_trampoline, pml4, parent, Some((entry, stack)))
+    spawn_in(user_trampoline, pml4, parent, Some((entry, stack)), args)
 }
 
 pub fn init() {
@@ -268,10 +273,16 @@ pub fn init() {
 
 #[allow(dead_code)]
 pub fn spawn(entry: fn()) -> Option<usize> {
-    spawn_in(entry, mem::AddressSpace::current().pml4_phys, 0, None)
+    spawn_in(entry, mem::AddressSpace::current().pml4_phys, 0, None, b"")
 }
 
-fn spawn_in(entry: fn(), pml4: u64, parent: usize, user: Option<(u64, u64)>) -> Option<usize> {
+fn spawn_in(
+    entry: fn(),
+    pml4: u64,
+    parent: usize,
+    user: Option<(u64, u64)>,
+    args: &[u8],
+) -> Option<usize> {
     let flags = irq_save();
     let result = 'scan: {
         unsafe {
@@ -293,6 +304,9 @@ fn spawn_in(entry: fn(), pml4: u64, parent: usize, user: Option<(u64, u64)>) -> 
 
                 let rsp = (stack_top - 8) as *mut u64;
                 *rsp = task_trampoline as *const () as u64;
+                let args_len = args.len().min(ARGS_MAX);
+                let mut args_buf = [0u8; ARGS_MAX];
+                args_buf[..args_len].copy_from_slice(&args[..args_len]);
 
                 TASKS[id] = Task {
                     state: TaskState::Unused,
@@ -308,6 +322,8 @@ fn spawn_in(entry: fn(), pml4: u64, parent: usize, user: Option<(u64, u64)>) -> 
                     parent,
                     fds: [Fd::empty(); MAX_FDS],
                     brk: 0,
+                    args: args_buf,
+                    args_len,
                     irq_mask: false,
                 };
                 if let Some((user_entry, user_stack)) = user {
@@ -409,6 +425,8 @@ pub fn reset_for_exec(id: usize) {
     unsafe {
         let tasks = core::ptr::addr_of_mut!(TASKS);
         (*tasks)[id].brk = 0;
+        (*tasks)[id].args = [0; ARGS_MAX];
+        (*tasks)[id].args_len = 0;
         (*tasks)[id].fpu = FpuState::default_state();
         (*tasks)[id].waiting_for = 0;
     }
@@ -489,6 +507,16 @@ unsafe fn reap_orphans() {
                 (*tasks)[id] = Task::empty();
             }
         }
+    }
+}
+
+pub fn copy_args(buf: &mut [u8]) -> usize {
+    unsafe {
+        let tasks = core::ptr::addr_of!(TASKS);
+        let task = &(*tasks)[CURRENT_TASK];
+        let len = task.args_len.min(buf.len());
+        buf[..len].copy_from_slice(&task.args[..len]);
+        len
     }
 }
 
@@ -787,7 +815,7 @@ fn test_address_space() {
     }
 
     let pml4 = space.pml4_phys;
-    let Some(id) = spawn_in(user_space_probe, pml4, 0, None) else {
+    let Some(id) = spawn_in(user_space_probe, pml4, 0, None, b"") else {
         space.destroy();
         return;
     };
