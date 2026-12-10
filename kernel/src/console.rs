@@ -65,6 +65,12 @@ impl Write for Serial {
     }
 }
 
+pub fn write_bytes(bytes: &[u8]) {
+    for &byte in bytes {
+        write_byte(byte);
+    }
+}
+
 pub fn _print(args: fmt::Arguments<'_>) {
     let mut serial = Serial;
     let _ = serial.write_fmt(args);

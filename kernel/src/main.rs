@@ -43,6 +43,7 @@ pub unsafe extern "C" fn _start() -> ! {
     keyboard::init();
     disk::init();
     task::init();
+    syscall::init();
     elf::init();
 
     println!("----------------------------------------");
