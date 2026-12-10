@@ -41,6 +41,7 @@ pub unsafe extern "C" fn _start() -> ! {
     apic::init();
     keyboard::init();
     task::init();
+    elf::init();
 
     println!("----------------------------------------");
     println!("nazo-os: boot complete, halting");
