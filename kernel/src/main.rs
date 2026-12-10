@@ -18,6 +18,7 @@ mod elf;
 mod heap;
 mod keyboard;
 mod mem;
+mod net;
 mod syscall;
 mod task;
 
@@ -42,6 +43,7 @@ pub unsafe extern "C" fn _start() -> ! {
     apic::init();
     keyboard::init();
     disk::init();
+    net::init();
     task::init();
     elf::init();
 
