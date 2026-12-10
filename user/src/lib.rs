@@ -14,8 +14,9 @@ pub mod tui;
 use core::fmt::{self, Write};
 
 pub use shared::{
-    Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETPID,
-    SYS_OPEN, SYS_PIPE, SYS_READ, SYS_WAIT, SYS_WRITE, SysResult,
+    Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
+    SYS_GETPID, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_STAT, SYS_TIME, SYS_WAIT, SYS_WRITE,
+    SysResult,
 };
 
 fn decode(raw: u64) -> SysResult {
@@ -189,6 +190,29 @@ pub fn getpid() -> SysResult {
 
 pub fn pipe(fds: &mut [u64; 2]) -> SysResult {
     syscall1(SYS_PIPE, fds.as_mut_ptr() as u64)
+}
+
+pub fn time() -> SysResult {
+    syscall0(SYS_TIME)
+}
+
+pub fn seek(fd: u64, offset: u64) -> SysResult {
+    syscall2(SYS_SEEK, fd, offset)
+}
+
+pub fn dup(fd: u64) -> SysResult {
+    syscall1(SYS_DUP, fd)
+}
+
+pub fn stat(path: &str) -> Result<(u64, u64), Errno> {
+    let mut out = [0u64; 2];
+    syscall3(
+        SYS_STAT,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        out.as_mut_ptr() as u64,
+    )?;
+    Ok((out[0], out[1]))
 }
 
 pub fn exit(code: u64) -> ! {

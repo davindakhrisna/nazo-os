@@ -402,6 +402,55 @@ pub fn fd_alloc(kind: FdKind) -> Option<u64> {
     None
 }
 
+pub fn fd_dup(fd: u64) -> Result<u64, Errno> {
+    let index = fd as usize;
+    if !(3..MAX_FDS).contains(&index) {
+        return Err(Errno::BadFileDescriptor);
+    }
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        let fds = &mut (*tasks)[CURRENT_TASK].fds;
+        if !fds[index].used {
+            return Err(Errno::BadFileDescriptor);
+        }
+        let kind = fds[index].kind;
+        for (slot, entry) in fds.iter_mut().enumerate().skip(3) {
+            if !entry.used {
+                *entry = Fd { kind, used: true };
+                return Ok(slot as u64);
+            }
+        }
+    }
+    Err(Errno::OutOfMemory)
+}
+
+pub fn fd_seek(fd: u64, offset: u64) -> Result<u64, Errno> {
+    let index = fd as usize;
+    if !(3..MAX_FDS).contains(&index) {
+        return Err(Errno::BadFileDescriptor);
+    }
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        let entry = &mut (*tasks)[CURRENT_TASK].fds[index];
+        if !entry.used {
+            return Err(Errno::BadFileDescriptor);
+        }
+        match entry.kind {
+            FdKind::File { data, .. } => {
+                if offset > data.len() as u64 {
+                    return Err(Errno::InvalidArgument);
+                }
+                entry.kind = FdKind::File {
+                    data,
+                    offset: offset as usize,
+                };
+                Ok(offset)
+            }
+            _ => Err(Errno::BadFileDescriptor),
+        }
+    }
+}
+
 pub fn fd_write(fd: u64, data: &[u8]) -> Result<usize, Errno> {
     let index = fd as usize;
     if !(3..MAX_FDS).contains(&index) {

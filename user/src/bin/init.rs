@@ -66,6 +66,28 @@ fn main() {
         Err(err) => user::println!("init: pipe gagal: {:?}", err),
     }
 
+    user::println!("init: uptime {} ms", user::time().unwrap_or(0));
+    match user::stat("/sh") {
+        Ok((size, _)) => user::println!("init: stat /sh {} byte", size),
+        Err(err) => user::println!("init: stat gagal: {:?}", err),
+    }
+    match user::open("/sh", 0) {
+        Ok(fd) => {
+            let _ = user::seek(fd, 4);
+            let mut magic = [0u8; 4];
+            let _ = user::read(fd, &mut magic);
+            let mut copy = [0u8; 4];
+            let _ = user::seek(fd, 4);
+            if let Ok(dup_fd) = user::dup(fd) {
+                let _ = user::read(dup_fd, &mut copy);
+                let _ = user::close(dup_fd);
+            }
+            user::println!("init: seek+dup {:02x?} vs {:02x?}", magic, copy);
+            let _ = user::close(fd);
+        }
+        Err(err) => user::println!("init: seek/dup gagal: {:?}", err),
+    }
+
     let mut probe = [0u8; 1];
     user::println!("init: read(99) -> {:?}", user::read(99, &mut probe));
 
