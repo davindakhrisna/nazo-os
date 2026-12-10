@@ -197,6 +197,7 @@ fn init_idt() {
         IDT[33] = IdtEntry::new(isr_irq1 as *const () as u64, 0);
         IDT[43] = IdtEntry::new(isr_irq11 as *const () as u64, 0);
         IDT[46] = IdtEntry::new(isr_irq14 as *const () as u64, 0);
+        IDT[48] = IdtEntry::new(isr_apic_timer as *const () as u64, 0);
         IDT[255] = IdtEntry::new(isr_spurious as *const () as u64, 0);
 
         let pointer = DescriptorTablePointer {
@@ -274,6 +275,42 @@ unsafe extern "C" fn isr_mc() {
 #[unsafe(naked)]
 unsafe extern "C" fn isr_spurious() {
     naked_asm!("iretq");
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_apic_timer() {
+    naked_asm!(
+        "push rax",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "call {handler}",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rax",
+        "iretq",
+        handler = sym apic_timer_handler,
+    );
+}
+
+extern "C" fn apic_timer_handler() {
+    let tick = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    if tick.is_multiple_of(PIT_HZ * 5) {
+        println!("apic-timer: uptime {} s ({} ticks)", tick / PIT_HZ, tick);
+    }
+    crate::apic::eoi();
+    crate::task::on_timer_tick();
 }
 
 #[unsafe(naked)]
@@ -380,17 +417,17 @@ unsafe extern "C" fn isr_irq0() {
 }
 
 extern "C" fn irq0_handler() {
+    if crate::apic::is_enabled() {
+        crate::apic::eoi();
+        return;
+    }
     let tick = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
 
     if tick.is_multiple_of(PIT_HZ * 5) {
         println!("pit: uptime {} s ({} ticks)", tick / PIT_HZ, tick);
     }
-    if crate::apic::is_enabled() {
-        crate::apic::eoi();
-    } else {
-        unsafe {
-            outb(0x20, 0x20);
-        }
+    unsafe {
+        outb(0x20, 0x20);
     }
     crate::task::on_timer_tick();
 }
