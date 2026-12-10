@@ -29,6 +29,7 @@ BINARIES_JSON=""
 
 build() {
 	echo "==> building kernel and user programs ($out_dir)"
+	mkdir -p "$ROOT/target"
 	BINARIES_JSON="$ROOT/target/binaries-$out_dir.json"
 	cargo build -p kernel -p user --target "$TARGET" "${cargo_flags[@]}" \
 		--message-format=json >"$BINARIES_JSON"
