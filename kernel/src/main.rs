@@ -31,6 +31,7 @@ pub unsafe extern "C" fn _start() -> ! {
 
     boot::print_summary();
     mem::init();
+    task::init();
 
     println!("----------------------------------------");
     println!("nazo-os: boot complete, halting");

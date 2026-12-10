@@ -214,6 +214,7 @@ extern "C" fn irq0_handler() {
     unsafe {
         outb(0x20, 0x20); // EOI ke Master PIC
     }
+    crate::task::on_timer_tick();
 }
 
 fn init_pic() {
