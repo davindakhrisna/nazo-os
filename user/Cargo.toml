@@ -25,3 +25,7 @@ path = "src/bin/help.rs"
 
 [dependencies]
 shared = { path = "../shared" }
+
+[[bin]]
+name = "sysinfo"
+path = "src/bin/sysinfo.rs"
