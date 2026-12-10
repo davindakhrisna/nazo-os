@@ -54,6 +54,8 @@ struct Task {
     ctx: Context,
     entry: Option<fn()>,
     pml4: u64,
+    exit_code: u64,
+    waiting_for: usize,
 }
 
 impl Task {
@@ -63,6 +65,8 @@ impl Task {
             ctx: Context::empty(),
             entry: None,
             pml4: 0,
+            exit_code: 0,
+            waiting_for: 0,
         }
     }
 }
@@ -104,7 +108,7 @@ extern "C" fn task_trampoline() -> ! {
     if let Some(func) = entry {
         func();
     }
-    exit_current();
+    exit_current(0);
 }
 
 fn user_trampoline() {
@@ -165,6 +169,8 @@ fn spawn_in(entry: fn(), pml4: u64) -> Option<usize> {
                     },
                     entry: Some(entry),
                     pml4,
+                    exit_code: 0,
+                    waiting_for: 0,
                 };
                 return Some(id);
             }
@@ -237,13 +243,57 @@ pub fn on_timer_tick() {
     schedule();
 }
 
-/// Menandai task saat ini selesai (`Dead`) dan berpindah ke task lain.
-pub fn exit_current() -> ! {
+/// Menandai task saat ini selesai (`Dead`), membangunkan task yang menunggu,
+/// lalu berpindah ke task lain.
+pub fn exit_current(code: u64) -> ! {
     unsafe {
-        TASKS[CURRENT_TASK].state = TaskState::Dead;
+        let id = CURRENT_TASK;
+        TASKS[id].state = TaskState::Dead;
+        TASKS[id].exit_code = code;
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        for waiter in (*tasks).iter_mut() {
+            if waiter.waiting_for == id && waiter.state == TaskState::Blocked {
+                waiter.waiting_for = 0;
+                waiter.state = TaskState::Ready;
+            }
+        }
     }
     schedule();
     crate::cpu::halt_loop()
+}
+
+pub fn current_id() -> usize {
+    unsafe { CURRENT_TASK }
+}
+
+pub fn pml4_of(id: usize) -> u64 {
+    unsafe { TASKS[id].pml4 }
+}
+
+pub fn set_pml4(id: usize, pml4: u64) {
+    unsafe {
+        TASKS[id].pml4 = pml4;
+    }
+}
+
+/// Menunggu `pid` selesai dan mengembalikan kode keluarnya.
+/// `None` kalau pid tidak dikenal.
+pub fn wait_for(pid: usize) -> Option<u64> {
+    if pid >= MAX_TASKS {
+        return None;
+    }
+    unsafe {
+        match TASKS[pid].state {
+            TaskState::Unused => return None,
+            TaskState::Dead => return Some(TASKS[pid].exit_code),
+            _ => {}
+        }
+        let me = CURRENT_TASK;
+        TASKS[me].waiting_for = pid;
+        TASKS[me].state = TaskState::Blocked;
+    }
+    schedule();
+    unsafe { Some(TASKS[pid].exit_code) }
 }
 
 #[allow(dead_code)]

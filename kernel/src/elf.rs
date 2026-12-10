@@ -324,5 +324,29 @@ pub fn init() {
         core::arch::asm!("sti", options(nomem, nostack));
     }
     println!("elf: task user {} selesai di Ring 3", id);
-    space.destroy();
+    let final_pml4 = crate::task::pml4_of(id);
+    AddressSpace {
+        pml4_phys: final_pml4,
+    }
+    .destroy();
+}
+
+/// Mengganti image proses yang sedang berjalan dengan ELF di `path`.
+/// Kalau sukses, frame syscall diarahkan ke entry program baru sehingga
+/// `iretq` dari stub langsung masuk ke program tersebut.
+pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared::Errno> {
+    let module = boot::find_module(path).ok_or(shared::Errno::NotFound)?;
+    let mut space = AddressSpace::new_user().ok_or(shared::Errno::OutOfMemory)?;
+    let image = load(module.data, &mut space).map_err(|_| shared::Errno::InvalidArgument)?;
+
+    let old = AddressSpace::current();
+    unsafe {
+        space.activate();
+    }
+    crate::task::set_pml4(crate::task::current_id(), space.pml4_phys);
+
+    frame.rip = image.entry;
+    frame.rsp = image.stack_top;
+    old.destroy();
+    Ok(())
 }
