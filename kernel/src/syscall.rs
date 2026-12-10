@@ -1,8 +1,9 @@
 use core::arch::asm;
 
 use shared::{
-    Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETPID,
-    SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SPAWN, SYS_WAIT, SYS_WRITE,
+    Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
+    SYS_GETPID, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN, SYS_STAT, SYS_TIME, SYS_WAIT,
+    SYS_WRITE,
 };
 
 use crate::console;
@@ -101,6 +102,16 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
         SYS_CLOSE => sys_close(frame.rdi),
         SYS_BRK => sys_brk(frame.rdi),
         SYS_PIPE => sys_pipe(frame.rdi, frame.cs),
+        SYS_TIME => crate::cpu::uptime_ms(),
+        SYS_STAT => sys_stat(frame.rdi, frame.rsi, frame.rdx, frame.cs),
+        SYS_SEEK => match crate::task::fd_seek(frame.rdi, frame.rsi) {
+            Ok(offset) => offset,
+            Err(err) => errno(err),
+        },
+        SYS_DUP => match crate::task::fd_dup(frame.rdi) {
+            Ok(fd) => fd,
+            Err(err) => errno(err),
+        },
         SYS_SPAWN => sys_spawn(frame.rdi, frame.rsi, frame.cs),
         _ => errno(Errno::InvalidArgument),
     }
@@ -207,6 +218,24 @@ fn sys_read(fd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
         Ok(read) => read as u64,
         Err(err) => errno(err),
     }
+}
+
+fn sys_stat(ptr: u64, len: u64, out: u64, cs: u64) -> u64 {
+    let Some(path) = user_str(ptr, len, cs) else {
+        return errno(Errno::InvalidArgument);
+    };
+    if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(out, 16, true) {
+        return errno(Errno::InvalidArgument);
+    }
+    let Some(data) = crate::fs::find(path) else {
+        return errno(Errno::NotFound);
+    };
+    unsafe {
+        let slot = out as *mut u64;
+        core::ptr::write_unaligned(slot, data.len() as u64);
+        core::ptr::write_unaligned(slot.add(1), 0);
+    }
+    0
 }
 
 fn sys_spawn(ptr: u64, len: u64, cs: u64) -> u64 {
