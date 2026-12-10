@@ -9,7 +9,10 @@ pub mod help;
 
 use core::fmt::{self, Write};
 
-pub use shared::{FD_STDERR, FD_STDOUT, SYS_EXIT, SYS_WRITE};
+pub use shared::{
+    FD_STDERR, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETPID, SYS_OPEN, SYS_READ,
+    SYS_WAIT, SYS_WRITE,
+};
 
 /// write(2) dengan nilai balik mentah (nilai negatif berarti error).
 pub fn write(fd: u64, buffer: &[u8]) -> u64 {
@@ -21,6 +24,41 @@ pub fn exit(code: u64) -> ! {
     // Keamanan: int 0x80 adalah gate syscall kernel; exit tidak kembali.
     unsafe { syscall1(SYS_EXIT, code) };
     halt()
+}
+
+/// brk(addr) -> program break baru.
+pub fn brk(addr: u64) -> u64 {
+    unsafe { syscall1(SYS_BRK, addr) }
+}
+
+/// open(path, len, flags) -> fd.
+pub fn open(path: &str, flags: u64) -> u64 {
+    unsafe { syscall3(SYS_OPEN, path.as_ptr() as u64, path.len() as u64, flags) }
+}
+
+/// read(fd, buf, len) -> jumlah byte yang dibaca.
+pub fn read(fd: u64, buf: &mut [u8]) -> u64 {
+    unsafe { syscall3(SYS_READ, fd, buf.as_mut_ptr() as u64, buf.len() as u64) }
+}
+
+/// close(fd) -> 0.
+pub fn close(fd: u64) -> u64 {
+    unsafe { syscall1(SYS_CLOSE, fd) }
+}
+
+/// exec(path, len) -> pid atau error.
+pub fn exec(path: &str) -> u64 {
+    unsafe { syscall2(SYS_EXEC, path.as_ptr() as u64, path.len() as u64) }
+}
+
+/// wait(pid) -> kode keluar.
+pub fn wait(pid: u64) -> u64 {
+    unsafe { syscall1(SYS_WAIT, pid) }
+}
+
+/// getpid() -> pid.
+pub fn getpid() -> u64 {
+    unsafe { syscall0(SYS_GETPID) }
 }
 
 fn halt() -> ! {
@@ -46,6 +84,21 @@ pub fn _print(fd: u64, args: fmt::Arguments<'_>) {
 }
 
 #[inline]
+unsafe fn syscall0(number: u64) -> u64 {
+    let result: u64;
+    // Keamanan: pemanggil adalah wrapper syscall.
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            lateout("rcx") _,
+            lateout("r11") _,
+        );
+    }
+    result
+}
+
+#[inline]
 unsafe fn syscall1(number: u64, a: u64) -> u64 {
     let result: u64;
     // Keamanan: pemanggil adalah wrapper syscall.
@@ -54,6 +107,23 @@ unsafe fn syscall1(number: u64, a: u64) -> u64 {
             "int 0x80",
             inlateout("rax") number => result,
             in("rdi") a,
+            lateout("rcx") _,
+            lateout("r11") _,
+        );
+    }
+    result
+}
+
+#[inline]
+unsafe fn syscall2(number: u64, a: u64, b: u64) -> u64 {
+    let result: u64;
+    // Keamanan: pemanggil adalah wrapper syscall.
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") a,
+            in("rsi") b,
             lateout("rcx") _,
             lateout("r11") _,
         );
