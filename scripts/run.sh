@@ -125,6 +125,9 @@ image() {
 	fi
 
 	grep -v '^# modules$' boot/limine.conf >esp/limine.conf
+	if [[ "${SMOKE:-0}" == "1" ]]; then
+		printf '    cmdline: nazo.smoke\n' >>esp/limine.conf
+	fi
 	for name in "${modules[@]}"; do
 		[[ "$name" == "kernel" ]] && continue
 		printf '    module_path: boot():/boot/nazo/%s\n' "$name" >>esp/limine.conf
@@ -276,6 +279,7 @@ fullscreen)
 	run_qemu
 	;;
 smoke)
+	SMOKE=1
 	build
 	image
 	smoke

@@ -356,6 +356,10 @@ pub fn init() {
 }
 
 pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared::Errno> {
+    let is_smoke_sh = path == "/sh"
+        && boot::cmdline()
+            .split_whitespace()
+            .any(|arg| arg == "nazo.smoke");
     let module = boot::find_module(path).ok_or(shared::Errno::NotFound)?;
     let mut space = AddressSpace::new_user().ok_or(shared::Errno::OutOfMemory)?;
     let image = load(module.data, &mut space).map_err(|_| shared::Errno::InvalidArgument)?;
@@ -369,5 +373,8 @@ pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared:
     frame.rip = image.entry;
     frame.rsp = image.stack_top;
     old.destroy();
+    if is_smoke_sh {
+        crate::keyboard::inject(b"exit\n");
+    }
     Ok(())
 }
