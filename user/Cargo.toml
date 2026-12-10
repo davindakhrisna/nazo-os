@@ -15,5 +15,9 @@ path = "src/bin/init.rs"
 name = "sh"
 path = "src/bin/sh.rs"
 
+[[bin]]
+name = "calc"
+path = "src/bin/calc.rs"
+
 [dependencies]
 shared = { path = "../shared" }
