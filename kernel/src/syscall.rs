@@ -5,7 +5,10 @@
 
 use core::arch::asm;
 
-use shared::{Errno, FD_STDERR, FD_STDOUT, SYS_EXIT, SYS_WRITE};
+use shared::{
+    Errno, FD_STDERR, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETPID, SYS_OPEN,
+    SYS_READ, SYS_WAIT, SYS_WRITE,
+};
 
 use crate::console;
 use crate::println;
@@ -92,6 +95,9 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
     match frame.rax {
         SYS_WRITE => sys_write(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         SYS_EXIT => sys_exit(frame.rdi, frame.cs),
+        SYS_BRK | SYS_OPEN | SYS_READ | SYS_CLOSE | SYS_EXEC | SYS_WAIT | SYS_GETPID => {
+            errno(Errno::NotSupported)
+        }
         _ => errno(Errno::InvalidArgument),
     }
 }
