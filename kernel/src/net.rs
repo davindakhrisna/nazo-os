@@ -63,9 +63,11 @@ struct NetState {
     rx_cur: usize,
     tx_ring_virt: u64,
     tx_tail: usize,
+    tx_bufs: [u64; RING_COUNT],
+    tx_in_flight: [bool; RING_COUNT],
 }
 
-static mut NET: Option<NetState> = None;
+static NET: mem::SpinLock<Option<NetState>> = mem::SpinLock::new(None);
 
 unsafe fn outl(port: u16, val: u32) {
     unsafe {
@@ -93,6 +95,18 @@ unsafe fn pci_read_u32(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
     }
 }
 
+unsafe fn pci_write_u32(bus: u8, dev: u8, func: u8, offset: u8, val: u32) {
+    let addr = (1u32 << 31)
+        | ((bus as u32) << 16)
+        | ((dev as u32) << 11)
+        | ((func as u32) << 8)
+        | ((offset as u32) & 0xFC);
+    unsafe {
+        outl(PCI_CONFIG_ADDR, addr);
+        outl(PCI_CONFIG_DATA, val);
+    }
+}
+
 unsafe fn mmio_read(base: u64, reg: u32) -> u32 {
     unsafe { read_volatile((base + reg as u64) as *const u32) }
 }
@@ -101,7 +115,7 @@ unsafe fn mmio_write(base: u64, reg: u32, val: u32) {
     unsafe { write_volatile((base + reg as u64) as *mut u32, val) };
 }
 
-fn find_nic() -> Option<(u16, u16, u64)> {
+fn find_nic() -> Option<(u8, u8, u16, u16, u64)> {
     for bus in 0..=4u8 {
         for dev in 0..32u8 {
             let id = unsafe { pci_read_u32(bus, dev, 0, 0x00) };
@@ -114,8 +128,17 @@ fn find_nic() -> Option<(u16, u16, u64)> {
             let class_code = ((class_reg >> 24) & 0xFF) as u8;
             if class_code == 0x02 {
                 let bar0 = unsafe { pci_read_u32(bus, dev, 0, 0x10) };
-                let mmio_phys = (bar0 & 0xFFFF_FFF0) as u64;
-                return Some((vendor, device, mmio_phys));
+                if (bar0 & 0x01) != 0 {
+                    continue;
+                }
+                let bar_type = (bar0 >> 1) & 0x03;
+                let mmio_phys = if bar_type == 0x02 {
+                    let bar1 = unsafe { pci_read_u32(bus, dev, 0, 0x14) };
+                    ((bar1 as u64) << 32) | ((bar0 & 0xFFFF_FFF0) as u64)
+                } else {
+                    (bar0 & 0xFFFF_FFF0) as u64
+                };
+                return Some((bus, dev, vendor, device, mmio_phys));
             }
         }
     }
@@ -138,22 +161,45 @@ fn checksum(data: &[u8]) -> u16 {
     !(sum as u16)
 }
 
-#[allow(dead_code)]
-pub fn send_ethernet(dst_mac: [u8; 6], ethertype: u16, payload: &[u8]) -> bool {
-    let Some(net) = (unsafe {
-        core::ptr::addr_of_mut!(NET)
-            .as_mut()
-            .and_then(|n| n.as_mut())
-    }) else {
-        return false;
-    };
+fn send_ethernet_locked(
+    net: &mut NetState,
+    dst_mac: [u8; 6],
+    ethertype: u16,
+    payload: &[u8],
+) -> bool {
     if payload.len() > 1500 {
         return false;
     }
 
-    let Some(frame_phys) = mem::alloc_zeroed_frame() else {
-        return false;
+    let slot = net.tx_tail;
+    let desc_ptr = unsafe { (net.tx_ring_virt as *mut E1000TxDesc).add(slot) };
+
+    if net.tx_in_flight[slot] {
+        let mut done = false;
+        for _ in 0..1_000_000 {
+            let status = unsafe { read_volatile(&raw const (*desc_ptr).status) };
+            if (status & 0x01) != 0 {
+                done = true;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if !done {
+            return false;
+        }
+        net.tx_in_flight[slot] = false;
+    }
+
+    let frame_phys = if net.tx_bufs[slot] != 0 {
+        net.tx_bufs[slot]
+    } else {
+        let Some(phys) = mem::alloc_zeroed_frame() else {
+            return false;
+        };
+        net.tx_bufs[slot] = phys;
+        phys
     };
+
     let frame_virt = mem::phys_to_virt(frame_phys);
     let total_len = 14 + payload.len();
 
@@ -164,21 +210,31 @@ pub fn send_ethernet(dst_mac: [u8; 6], ethertype: u16, payload: &[u8]) -> bool {
         buf[12..14].copy_from_slice(&ethertype.to_be_bytes());
         buf[14..total_len].copy_from_slice(payload);
 
-        let desc_ptr = (net.tx_ring_virt as *mut E1000TxDesc).add(net.tx_tail);
-        (*desc_ptr).addr = frame_phys;
-        (*desc_ptr).length = total_len as u16;
-        (*desc_ptr).cmd = 0x0B;
-        (*desc_ptr).status = 0;
+        write_volatile(&raw mut (*desc_ptr).addr, frame_phys);
+        write_volatile(&raw mut (*desc_ptr).length, total_len as u16);
+        write_volatile(&raw mut (*desc_ptr).cmd, 0x0B);
+        write_volatile(&raw mut (*desc_ptr).status, 0);
 
-        net.tx_tail = (net.tx_tail + 1) % RING_COUNT;
+        net.tx_in_flight[slot] = true;
+        net.tx_tail = (slot + 1) % RING_COUNT;
         mmio_write(net.mmio_virt, E1000_TDT, net.tx_tail as u32);
     }
     true
 }
 
 #[allow(dead_code)]
+pub fn send_ethernet(dst_mac: [u8; 6], ethertype: u16, payload: &[u8]) -> bool {
+    let mut guard = NET.lock();
+    let Some(net) = guard.as_mut() else {
+        return false;
+    };
+    send_ethernet_locked(net, dst_mac, ethertype, payload)
+}
+
+#[allow(dead_code)]
 pub fn send_arp_request(target_ip: [u8; 4]) -> bool {
-    let Some(net) = (unsafe { core::ptr::addr_of!(NET).as_ref().and_then(|n| n.as_ref()) }) else {
+    let mut guard = NET.lock();
+    let Some(net) = guard.as_mut() else {
         return false;
     };
     let mut arp = [0u8; 28];
@@ -191,11 +247,16 @@ pub fn send_arp_request(target_ip: [u8; 4]) -> bool {
     arp[14..18].copy_from_slice(&OUR_IP);
     arp[18..24].copy_from_slice(&[0; 6]);
     arp[24..28].copy_from_slice(&target_ip);
-    send_ethernet([0xFF; 6], ETHERTYPE_ARP, &arp)
+    send_ethernet_locked(net, [0xFF; 6], ETHERTYPE_ARP, &arp)
 }
 
-#[allow(dead_code)]
-pub fn send_ipv4(dst_mac: [u8; 6], dst_ip: [u8; 4], proto: u8, payload: &[u8]) -> bool {
+fn send_ipv4_locked(
+    net: &mut NetState,
+    dst_mac: [u8; 6],
+    dst_ip: [u8; 4],
+    proto: u8,
+    payload: &[u8],
+) -> bool {
     if payload.len() > 1480 {
         return false;
     }
@@ -210,7 +271,16 @@ pub fn send_ipv4(dst_mac: [u8; 6], dst_ip: [u8; 4], proto: u8, payload: &[u8]) -
     let csum = checksum(&pkt[0..20]);
     pkt[10..12].copy_from_slice(&csum.to_be_bytes());
     pkt[20..total_len].copy_from_slice(payload);
-    send_ethernet(dst_mac, ETHERTYPE_IPV4, &pkt[..total_len])
+    send_ethernet_locked(net, dst_mac, ETHERTYPE_IPV4, &pkt[..total_len])
+}
+
+#[allow(dead_code)]
+pub fn send_ipv4(dst_mac: [u8; 6], dst_ip: [u8; 4], proto: u8, payload: &[u8]) -> bool {
+    let mut guard = NET.lock();
+    let Some(net) = guard.as_mut() else {
+        return false;
+    };
+    send_ipv4_locked(net, dst_mac, dst_ip, proto, payload)
 }
 
 #[allow(dead_code)]
@@ -246,7 +316,7 @@ pub fn send_udp(
 }
 
 pub fn init() {
-    let Some((vendor, device, mmio_phys)) = find_nic() else {
+    let Some((bus, dev, vendor, device, mmio_phys)) = find_nic() else {
         println!("net: no PCI NIC detected");
         return;
     };
@@ -254,6 +324,11 @@ pub fn init() {
     if mmio_phys == 0 {
         println!("net: NIC {:04x}:{:04x} has no MMIO BAR0", vendor, device);
         return;
+    }
+
+    unsafe {
+        let cmd = pci_read_u32(bus, dev, 0, 0x04);
+        pci_write_u32(bus, dev, 0, 0x04, cmd | 0x06);
     }
 
     let mmio_virt = mem::phys_to_virt(mmio_phys) as u64;
@@ -272,6 +347,7 @@ pub fn init() {
             return;
         };
         let Some(tx_phys) = mem::alloc_zeroed_frame() else {
+            mem::free_frame(rx_phys);
             return;
         };
         let rx_virt = mem::phys_to_virt(rx_phys) as u64;
@@ -326,13 +402,15 @@ pub fn init() {
                 0x02 | 0x08 | (0x10 << 4) | (0x40 << 12),
             );
 
-            NET = Some(NetState {
+            *NET.lock() = Some(NetState {
                 mmio_virt,
                 mac,
                 rx_ring_virt: rx_virt,
                 rx_cur: 0,
                 tx_ring_virt: tx_virt,
                 tx_tail: 0,
+                tx_bufs: [0; RING_COUNT],
+                tx_in_flight: [false; RING_COUNT],
             });
 
             println!(
@@ -364,11 +442,8 @@ pub fn init() {
 /// Memeriksa RX descriptor ring e1000 dan meneruskan paket yang diterima ke stack.
 #[allow(dead_code)]
 pub fn poll_rx() -> usize {
-    let Some(net) = (unsafe {
-        core::ptr::addr_of_mut!(NET)
-            .as_mut()
-            .and_then(|n| n.as_mut())
-    }) else {
+    let mut guard = NET.lock();
+    let Some(net) = guard.as_mut() else {
         return 0;
     };
 
@@ -376,17 +451,19 @@ pub fn poll_rx() -> usize {
     unsafe {
         loop {
             let desc = (net.rx_ring_virt as *mut E1000RxDesc).add(net.rx_cur);
-            if ((*desc).status & 0x01) == 0 {
+            let status = read_volatile(&raw const (*desc).status);
+            if (status & 0x01) == 0 {
                 break;
             }
-            let len = (*desc).length as usize;
-            if len >= 14 && (*desc).addr != 0 {
-                let pkt_virt = mem::phys_to_virt((*desc).addr);
+            let len = read_volatile(&raw const (*desc).length) as usize;
+            let addr = read_volatile(&raw const (*desc).addr);
+            if len >= 14 && addr != 0 {
+                let pkt_virt = mem::phys_to_virt(addr);
                 let pkt = core::slice::from_raw_parts(pkt_virt, len);
-                handle_packet(pkt);
+                handle_packet(net, pkt);
                 count += 1;
             }
-            (*desc).status = 0;
+            write_volatile(&raw mut (*desc).status, 0);
             mmio_write(net.mmio_virt, E1000_RDT, net.rx_cur as u32);
             net.rx_cur = (net.rx_cur + 1) % RING_COUNT;
         }
@@ -394,7 +471,7 @@ pub fn poll_rx() -> usize {
     count
 }
 
-fn handle_packet(pkt: &[u8]) {
+fn handle_packet(net: &mut NetState, pkt: &[u8]) {
     if pkt.len() < 14 {
         return;
     }
@@ -438,7 +515,7 @@ fn handle_packet(pkt: &[u8]) {
                     reply[3] = 0;
                     let csum = checksum(&reply[..rlen]);
                     reply[2..4].copy_from_slice(&csum.to_be_bytes());
-                    send_ipv4(src_mac, src_ip, IP_PROTO_ICMP, &reply[..rlen]);
+                    send_ipv4_locked(net, src_mac, src_ip, IP_PROTO_ICMP, &reply[..rlen]);
                 }
             }
         }
