@@ -165,6 +165,29 @@ pub fn pop_event() -> Option<KeyEvent> {
 }
 
 #[allow(dead_code)]
+pub const KEY_UP: u8 = 0x80;
+pub const KEY_DOWN: u8 = 0x81;
+pub const KEY_LEFT: u8 = 0x82;
+pub const KEY_RIGHT: u8 = 0x83;
+pub const KEY_HOME: u8 = 0x84;
+pub const KEY_END: u8 = 0x85;
+pub const KEY_DELETE: u8 = 0x86;
+pub const KEY_PAGE_UP: u8 = 0x87;
+pub const KEY_PAGE_DOWN: u8 = 0x88;
+
+pub fn has_stdin() -> bool {
+    let mut guard = KEYBOARD.lock();
+    let kb = &mut *guard;
+    let mut index = kb.tail;
+    while index != kb.head {
+        if kb.ring[index].is_some_and(|event| event.pressed) {
+            return true;
+        }
+        index = (index + 1) % RING_CAP;
+    }
+    false
+}
+
 pub fn read_stdin(buf: &mut [u8]) -> usize {
     let mut written = 0;
     while written < buf.len() {
@@ -178,6 +201,15 @@ pub fn read_stdin(buf: &mut [u8]) -> usize {
             KeyCode::Char(c) => Some(c),
             KeyCode::Enter => Some(b'\n'),
             KeyCode::Backspace => Some(b'\x08'),
+            KeyCode::ArrowUp => Some(KEY_UP),
+            KeyCode::ArrowDown => Some(KEY_DOWN),
+            KeyCode::ArrowLeft => Some(KEY_LEFT),
+            KeyCode::ArrowRight => Some(KEY_RIGHT),
+            KeyCode::Home => Some(KEY_HOME),
+            KeyCode::End => Some(KEY_END),
+            KeyCode::Delete => Some(KEY_DELETE),
+            KeyCode::PageUp => Some(KEY_PAGE_UP),
+            KeyCode::PageDown => Some(KEY_PAGE_DOWN),
             _ => None,
         };
         if let Some(b) = byte {

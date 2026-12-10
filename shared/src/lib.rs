@@ -29,6 +29,9 @@ pub const SYS_MKDIR: u64 = 16;
 pub const SYS_SYNC: u64 = 17;
 pub const SYS_LOG: u64 = 18;
 pub const SYS_GETARGS: u64 = 19;
+pub const SYS_SLEEP: u64 = 20;
+pub const SYS_POLL: u64 = 21;
+pub const SYS_READDIR: u64 = 22;
 
 pub const FD_STDIN: u64 = 0;
 pub const FD_STDOUT: u64 = 1;
@@ -74,6 +77,9 @@ mod tests {
             SYS_SYNC,
             SYS_LOG,
             SYS_GETARGS,
+            SYS_SLEEP,
+            SYS_POLL,
+            SYS_READDIR,
         ];
         for (index, number) in numbers.iter().enumerate() {
             for other in &numbers[index + 1..] {
