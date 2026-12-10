@@ -437,6 +437,13 @@ impl AddressSpace {
             let pd = next_table_or_alloc(&mut pdpt.entries[pdpt_idx], intermediate_flags)?;
             let pt = next_table_or_alloc(&mut pd.entries[pd_idx], intermediate_flags)?;
 
+            let existing = pt.entries[pt_idx];
+            if existing & flags::PRESENT != 0 {
+                let old = existing & ADDR_MASK;
+                if old != phys & ADDR_MASK {
+                    free_frame(old);
+                }
+            }
             pt.entries[pt_idx] = (phys & ADDR_MASK) | page_flags | flags::PRESENT;
             asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags));
         }
@@ -635,7 +642,7 @@ unsafe fn next_table_or_alloc<'a>(
 
 #[inline]
 const fn align_up(addr: u64, align: u64) -> u64 {
-    (addr + align - 1) & !(align - 1)
+    addr.saturating_add(align.saturating_sub(1)) & !(align.saturating_sub(1))
 }
 
 #[inline]
