@@ -5,6 +5,8 @@
 
 #![no_std]
 
+pub mod tui;
+
 use core::fmt::{self, Write};
 
 pub use shared::{FD_STDERR, FD_STDOUT, SYS_EXIT, SYS_WRITE};
@@ -118,6 +120,7 @@ macro_rules! entry {
     };
 }
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     halt()
