@@ -58,8 +58,10 @@ impl Write for Serial {
         for byte in text.bytes() {
             if byte == b'\n' {
                 write_byte(b'\r');
+                crate::fb::put_byte(b'\r');
             }
             write_byte(byte);
+            crate::fb::put_byte(byte);
         }
         Ok(())
     }
@@ -68,6 +70,7 @@ impl Write for Serial {
 pub fn write_bytes(bytes: &[u8]) {
     for &byte in bytes {
         write_byte(byte);
+        crate::fb::put_byte(byte);
     }
 }
 

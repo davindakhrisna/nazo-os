@@ -1,0 +1,151 @@
+//! Konsol teks di atas framebuffer Limine. Serial tetap jadi sumber kebenaran.
+
+use crate::boot;
+use crate::font;
+
+#[derive(Clone, Copy)]
+struct Console {
+    addr: u64,
+    width: u64,
+    height: u64,
+    pitch: u64,
+    x: u64,
+    y: u64,
+}
+
+static mut CONSOLE: Option<Console> = None;
+
+impl Console {
+    fn pixel(&self, x: u64, y: u64, color: u32) {
+        unsafe {
+            ((self.addr + y * self.pitch + x * 4) as *mut u32).write_volatile(color);
+        }
+    }
+
+    fn clear(&mut self) {
+        let len = (self.pitch * self.height) as usize;
+        unsafe {
+            core::ptr::write_bytes(self.addr as *mut u8, 0, len);
+        }
+        self.x = 0;
+        self.y = 0;
+    }
+
+    fn put_char(&mut self, byte: u8) {
+        match byte {
+            b'\n' => {
+                self.x = 0;
+                self.y += font::HEIGHT as u64;
+            }
+            b'\r' => self.x = 0,
+            0x08 => {
+                if self.x >= font::WIDTH as u64 {
+                    self.x -= font::WIDTH as u64;
+                    let color = 0u32;
+                    for row in 0..font::HEIGHT as u64 {
+                        for col in 0..font::WIDTH as u64 {
+                            self.pixel(self.x + col, self.y + row, color);
+                        }
+                    }
+                }
+            }
+            byte if byte >= font::FIRST => {
+                let glyph = font::glyph(byte);
+                for (row, bits) in glyph.iter().enumerate() {
+                    for col in 0..font::WIDTH as u8 {
+                        if bits & (1 << (7 - col)) != 0 {
+                            self.pixel(self.x + col as u64, self.y + row as u64, 0x00ff_ffff);
+                        }
+                    }
+                }
+                self.x += font::WIDTH as u64;
+                if self.x + font::WIDTH as u64 > self.width {
+                    self.x = 0;
+                    self.y += font::HEIGHT as u64;
+                }
+            }
+            _ => {}
+        }
+
+        if self.y + font::HEIGHT as u64 > self.height {
+            self.scroll();
+        }
+    }
+
+    fn scroll(&mut self) {
+        let line = font::HEIGHT as u64;
+        let keep = (self.pitch * (self.height - line)) as usize;
+        let tail = (self.pitch * line) as usize;
+        unsafe {
+            core::ptr::copy(
+                (self.addr + line * self.pitch) as *const u8,
+                self.addr as *mut u8,
+                keep,
+            );
+            core::ptr::write_bytes((self.addr + keep as u64) as *mut u8, 0, tail);
+        }
+        self.y -= line;
+    }
+
+    fn count_pixels(&self) -> u64 {
+        let mut count = 0u64;
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let value =
+                    unsafe { ((self.addr + y * self.pitch + x * 4) as *const u32).read_volatile() };
+                if value != 0 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+}
+
+fn console() -> Option<&'static mut Console> {
+    unsafe { (*core::ptr::addr_of_mut!(CONSOLE)).as_mut() }
+}
+
+pub fn init() {
+    let Some(info) = boot::framebuffer() else {
+        crate::println!("fb: framebuffer tidak tersedia");
+        return;
+    };
+
+    let fresh = Console {
+        addr: info.address,
+        width: info.width,
+        height: info.height,
+        pitch: info.pitch,
+        x: 0,
+        y: 0,
+    };
+    unsafe {
+        *core::ptr::addr_of_mut!(CONSOLE) = Some(fresh);
+    }
+
+    let Some(screen) = console() else {
+        return;
+    };
+    screen.clear();
+    for byte in b"nazo-os framebuffer console" {
+        screen.put_char(*byte);
+    }
+    let pixels = screen.count_pixels();
+    screen.clear();
+
+    crate::println!(
+        "fb: konsol teks {}x{} ({}x{} karakter), uji {} piksel",
+        info.width,
+        info.height,
+        info.width / font::WIDTH as u64,
+        info.height / font::HEIGHT as u64,
+        pixels
+    );
+}
+
+pub fn put_byte(byte: u8) {
+    if let Some(console) = console() {
+        console.put_char(byte);
+    }
+}
