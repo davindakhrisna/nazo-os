@@ -333,11 +333,18 @@ pub fn init() {
     });
 }
 
+pub fn clear() {
+    with_console(|screen| screen.clear());
+}
+
 pub fn put_byte(byte: u8) {
     with_console(|screen| screen.put_char(byte));
 }
 
 pub fn status(text: &str) {
+    if !crate::console::user_draw() {
+        return;
+    }
     with_console(|screen| {
         screen.put_char(b'\n');
         screen.x = screen.width / 4;

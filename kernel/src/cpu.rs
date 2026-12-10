@@ -305,7 +305,10 @@ unsafe extern "C" fn isr_apic_timer() {
 }
 
 extern "C" fn apic_timer_handler() {
-    TICKS.fetch_add(1, Ordering::Relaxed);
+    let tick = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    if tick.is_multiple_of(PIT_HZ * 5) {
+        crate::logbuf::record_timer(tick / PIT_HZ);
+    }
     crate::apic::eoi();
     crate::task::on_timer_tick();
 }
@@ -419,7 +422,10 @@ extern "C" fn irq0_handler() {
         crate::apic::eoi();
         return;
     }
-    TICKS.fetch_add(1, Ordering::Relaxed);
+    let tick = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    if tick.is_multiple_of(PIT_HZ * 5) {
+        crate::logbuf::record_timer(tick / PIT_HZ);
+    }
     unsafe {
         outb(0x20, 0x20);
     }

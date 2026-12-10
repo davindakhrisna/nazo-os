@@ -27,6 +27,8 @@ pub const SYS_SPAWN: u64 = 14;
 pub const SYS_UNLINK: u64 = 15;
 pub const SYS_MKDIR: u64 = 16;
 pub const SYS_SYNC: u64 = 17;
+pub const SYS_LOG: u64 = 18;
+pub const SYS_GETARGS: u64 = 19;
 
 pub const FD_STDIN: u64 = 0;
 pub const FD_STDOUT: u64 = 1;
@@ -52,8 +54,26 @@ mod tests {
     #[test]
     fn syscall_numbers_unique() {
         let numbers = [
-            SYS_EXIT, SYS_WRITE, SYS_READ, SYS_OPEN, SYS_CLOSE, SYS_BRK, SYS_EXEC, SYS_WAIT,
-            SYS_GETPID, SYS_PIPE, SYS_TIME, SYS_STAT, SYS_SEEK, SYS_DUP,
+            SYS_EXIT,
+            SYS_WRITE,
+            SYS_READ,
+            SYS_OPEN,
+            SYS_CLOSE,
+            SYS_BRK,
+            SYS_EXEC,
+            SYS_WAIT,
+            SYS_GETPID,
+            SYS_PIPE,
+            SYS_TIME,
+            SYS_STAT,
+            SYS_SEEK,
+            SYS_DUP,
+            SYS_SPAWN,
+            SYS_UNLINK,
+            SYS_MKDIR,
+            SYS_SYNC,
+            SYS_LOG,
+            SYS_GETARGS,
         ];
         for (index, number) in numbers.iter().enumerate() {
             for other in &numbers[index + 1..] {

@@ -203,7 +203,27 @@ fn execute_builtin(cmd: &Command<'_>, cwd: &mut user::path::Cwd) -> Option<ExecO
 }
 
 fn execute_external(cmd: &Command<'_>) -> ExecOutcome {
-    match user::spawn(cmd.name) {
+    let mut argbuf = [0u8; 128];
+    let mut len = 0;
+    for (index, arg) in cmd.args_slice().iter().enumerate() {
+        if index > 0 {
+            if len >= argbuf.len() {
+                break;
+            }
+            argbuf[len] = b' ';
+            len += 1;
+        }
+        let take = arg.len().min(argbuf.len() - len);
+        argbuf[len..len + take].copy_from_slice(&arg.as_bytes()[..take]);
+        len += take;
+    }
+    let args = core::str::from_utf8(&argbuf[..len]).unwrap_or("");
+    let result = if args.is_empty() {
+        user::spawn(cmd.name)
+    } else {
+        user::spawn_with_args(cmd.name, args)
+    };
+    match result {
         Ok(pid) => {
             if let Err(err) = user::wait(pid) {
                 user::eprint!(

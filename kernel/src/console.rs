@@ -1,4 +1,5 @@
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::mem::SpinLock;
 
@@ -49,6 +50,24 @@ fn write_byte(byte: u8) {
 }
 
 static SERIAL_LOCK: SpinLock<()> = SpinLock::new(());
+static USER_DRAW: AtomicBool = AtomicBool::new(false);
+
+pub fn begin_shell() {
+    crate::logbuf::stop_boot();
+    USER_DRAW.store(true, Ordering::Relaxed);
+    crate::fb::clear();
+}
+
+pub fn user_draw() -> bool {
+    USER_DRAW.load(Ordering::Relaxed)
+}
+
+pub fn write_serial(bytes: &[u8]) {
+    let _guard = SERIAL_LOCK.lock();
+    for &byte in bytes {
+        write_byte(byte);
+    }
+}
 
 struct Serial;
 
@@ -56,12 +75,11 @@ impl Write for Serial {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         let _guard = SERIAL_LOCK.lock();
         for byte in text.bytes() {
+            crate::logbuf::capture_boot(&[byte]);
             if byte == b'\n' {
                 write_byte(b'\r');
-                crate::fb::put_byte(b'\r');
             }
             write_byte(byte);
-            crate::fb::put_byte(byte);
         }
         Ok(())
     }
@@ -70,8 +88,11 @@ impl Write for Serial {
 pub fn write_bytes(bytes: &[u8]) {
     let _guard = SERIAL_LOCK.lock();
     for &byte in bytes {
+        crate::logbuf::capture_boot(&[byte]);
         write_byte(byte);
-        crate::fb::put_byte(byte);
+        if USER_DRAW.load(Ordering::Relaxed) {
+            crate::fb::put_byte(byte);
+        }
     }
 }
 

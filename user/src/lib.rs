@@ -15,8 +15,8 @@ use core::fmt::{self, Write};
 
 pub use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
-    SYS_GETPID, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN, SYS_STAT, SYS_SYNC,
-    SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE, SysResult,
+    SYS_GETARGS, SYS_GETPID, SYS_LOG, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN,
+    SYS_STAT, SYS_SYNC, SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE, SysResult,
 };
 
 fn decode(raw: u64) -> SysResult {
@@ -217,6 +217,32 @@ pub fn stat(path: &str) -> Result<(u64, u64), Errno> {
 
 pub fn spawn(path: &str) -> SysResult {
     syscall2(SYS_SPAWN, path.as_ptr() as u64, path.len() as u64)
+}
+
+pub fn spawn_with_args(path: &str, args: &str) -> SysResult {
+    let mut buffer = [0u8; 192];
+    let total = path.len() + 1 + args.len();
+    if path.is_empty() || total > buffer.len() {
+        return Err(Errno::InvalidArgument);
+    }
+    buffer[..path.len()].copy_from_slice(path.as_bytes());
+    buffer[path.len()] = 0;
+    buffer[path.len() + 1..total].copy_from_slice(args.as_bytes());
+    syscall2(SYS_SPAWN, buffer.as_ptr() as u64, total as u64)
+}
+
+pub fn args(buffer: &mut [u8]) -> SysResult {
+    syscall2(SYS_GETARGS, buffer.as_mut_ptr() as u64, buffer.len() as u64)
+}
+
+pub fn log_read(kind: u64, offset: u64, buffer: &mut [u8]) -> SysResult {
+    let cmd = (offset << 8) | (kind & 0xff);
+    syscall3(
+        SYS_LOG,
+        cmd,
+        buffer.as_mut_ptr() as u64,
+        buffer.len() as u64,
+    )
 }
 
 pub fn mkdir(path: &str) -> SysResult {
