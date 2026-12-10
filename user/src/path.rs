@@ -1,5 +1,3 @@
-//! Manajemen direktori kerja (`pwd`, `cd`) dan normalisasi path relatif (`#49`) tanpa heap.
-
 pub const MAX_PATH_LEN: usize = 256;
 const MAX_COMPONENTS: usize = 32;
 
@@ -9,7 +7,6 @@ pub enum PathError {
     TooDeep,
 }
 
-/// Menyimpan current working directory (selalu dimulai dengan `/`).
 pub struct Cwd {
     buf: [u8; MAX_PATH_LEN],
     len: usize,
@@ -28,12 +25,10 @@ impl Cwd {
         Self { buf, len: 1 }
     }
 
-    /// Mengembalikan path saat ini (`pwd`).
     pub fn pwd(&self) -> &str {
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("/")
     }
 
-    /// Mengubah direktori kerja (`cd`), mendukung path absolut, relatif, `.`, dan `..`.
     pub fn cd(&mut self, target: &str) -> Result<(), PathError> {
         let mut out = [0u8; MAX_PATH_LEN];
         let new_len = resolve_path(self.pwd(), target, &mut out)?;
@@ -43,7 +38,6 @@ impl Cwd {
     }
 }
 
-/// Menggabungkan `base` dan `target` lalu menormalisasi `.` dan `..` ke `out`.
 pub fn resolve_path(
     base: &str,
     target: &str,

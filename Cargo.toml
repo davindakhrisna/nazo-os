@@ -7,7 +7,7 @@ default-members = ["shared"]
 version = "0.1.0"
 edition = "2024"
 
-# Bare metal tidak punya unwinder, jadi panic harus langsung abort.
+
 [profile.dev]
 panic = "abort"
 

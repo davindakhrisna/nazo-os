@@ -1,6 +1,6 @@
-# Build nazo-os, susun FAT tree untuk ESP, lalu boot di QEMU.
-#
-# Padanan Windows dari scripts/run.sh.
+
+
+
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
@@ -108,7 +108,7 @@ function New-Image {
     }
     Set-Content -Path "esp/limine.conf" -Value ($lines + $moduleLines)
 
-    # Driver FAT QEMU harus bisa menyentuh file.
+
     Get-ChildItem -Path esp -Recurse -Force -File | ForEach-Object { $_.IsReadOnly = $false }
 }
 
@@ -135,8 +135,8 @@ function Run-Qemu {
     & qemu-system-x86_64 @qemuArgs
 }
 
-# Boot headless, tangkap serial ke smoke.log, lalu nilai hasilnya.
-# Exit code 33 = device isa-debug-exit menerima 0x10 dari kernel.
+
+
 function Invoke-Smoke {
     $ovmf = Find-Ovmf
     if (-not $ovmf) { throw "OVMF firmware not found; set OVMF_CODE" }

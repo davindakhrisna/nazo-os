@@ -1,5 +1,3 @@
-//! Aplikasi `help` - menampilkan daftar perintah dan bantuan (`#48`).
-
 #![no_std]
 #![no_main]
 

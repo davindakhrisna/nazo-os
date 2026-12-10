@@ -1,8 +1,3 @@
-//! Titik masuk kernel nazo-os.
-//!
-//! M0: sampai di sini dari Limine, cetak banner lewat port serial, lalu halt.
-//! Sisanya stub yang tumbuh satu milestone sekali.
-
 #![no_std]
 #![no_main]
 #![feature(alloc_error_handler)]
@@ -26,14 +21,8 @@ mod pipe;
 mod syscall;
 mod task;
 
-/// Titik masuk yang dipanggil Limine lewat `EntryPointRequest`.
-///
-/// # Safety
-///
-/// Dipanggil bootloader tanpa stack Rust yang siap, jadi tidak boleh dipanggil
-/// dari kode Rust lain.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _start() -> ! {
+pub(crate) unsafe extern "C" fn _start() -> ! {
     console::init();
     boot::init();
     fb::init();

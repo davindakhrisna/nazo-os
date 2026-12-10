@@ -1,10 +1,7 @@
-//! Abstraksi file descriptor dan stream I/O (M4).
-
 use core::fmt;
 
 use crate::{Errno, FD_STDERR, FD_STDOUT, SysResult, close, open, read, write};
 
-/// Berkas yang dibuka lewat syscall `open`.
 pub struct File {
     fd: u64,
 }

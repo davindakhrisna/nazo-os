@@ -1,7 +1,3 @@
-//! Aplikasi kalkulator ekspresi (`calc`).
-//!
-//! Mode argumen CLI dan mode interaktif menunggu dukungan argumen & `read` dari syslib (#26, #31).
-
 #![no_std]
 #![no_main]
 

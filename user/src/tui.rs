@@ -1,8 +1,5 @@
-//! Pustaka TUI ringan untuk mengatur layar (ANSI escape sequence) dan parsing input tombol.
-
 use crate::print;
 
-/// Warna standar ANSI 8-warna.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Color {
     Black = 0,
@@ -16,47 +13,38 @@ pub enum Color {
     Default = 9,
 }
 
-/// Kontrol layar berbasis ANSI escape sequence.
 pub struct Screen;
 
 impl Screen {
-    /// Bersihkan seluruh layar dan pindahkan kursor ke kiri atas (1, 1).
     pub fn clear() {
         print!("\x1b[2J\x1b[H");
     }
 
-    /// Pindahkan kursor ke baris `row` dan kolom `col` (1-indexed).
     pub fn move_to(row: u16, col: u16) {
         print!("\x1b[{};{}H", row, col);
     }
 
-    /// Sembunyikan kursor.
     pub fn hide_cursor() {
         print!("\x1b[?25l");
     }
 
-    /// Tampilkan kembali kursor.
     pub fn show_cursor() {
         print!("\x1b[?25h");
     }
 
-    /// Atur warna teks (foreground).
     pub fn set_fg(color: Color) {
         print!("\x1b[{}m", 30 + color as u8);
     }
 
-    /// Atur warna latar (background).
     pub fn set_bg(color: Color) {
         print!("\x1b[{}m", 40 + color as u8);
     }
 
-    /// Reset semua atribut warna/gaya ke default.
     pub fn reset_style() {
         print!("\x1b[0m");
     }
 }
 
-/// Representasi tombol yang sudah di-parse dari stream byte input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Char(char),
@@ -71,7 +59,6 @@ pub enum Key {
     Left,
 }
 
-/// Parse satu tombol dari slice byte input, mengembalikan `(Key, jumlah_byte_terpakai)`.
 pub fn parse_key(bytes: &[u8]) -> Option<(Key, usize)> {
     let &first = bytes.first()?;
     match first {

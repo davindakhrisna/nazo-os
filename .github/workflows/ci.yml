@@ -20,14 +20,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # QEMU dan OVMF: mesin yang menjalankan kernel, bukan cuma compiler.
+
       - name: Install QEMU and OVMF
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
           qemu-system-x86_64 --version | head -n1
 
-      # rustup memasang channel, komponen, dan target dari rust-toolchain.toml.
+
       - name: Install Rust toolchain
         run: |
           cargo --version
@@ -37,9 +37,9 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      # Limine diunduh oleh run.sh; cache supaya CI tidak bergantung ke GitHub
-      # Releases dan tidak mengunduh ulang tiap jalan. Key ikut isi skrip, jadi
-      # menaikkan LIMINE_VERSION otomatis membuang cache lama.
+
+
+
       - name: Cache Limine
         uses: actions/cache@v4
         with:
@@ -52,7 +52,7 @@ jobs:
       - name: Clippy
         run: cargo clippy -p kernel -p user --target x86_64-unknown-none -- -D warnings
 
-      # Build, susun esp/, boot headless di QEMU, lalu nilai isi serial.
+
       - name: Boot smoke test
         run: ./scripts/run.sh smoke
 
@@ -64,7 +64,7 @@ jobs:
           path: smoke.log
           if-no-files-found: warn
 
-      # Hasil yang benar-benar bisa dijalankan: esp/ adalah image FAT siap boot.
+
       - name: Upload bootable image
         if: success()
         uses: actions/upload-artifact@v4

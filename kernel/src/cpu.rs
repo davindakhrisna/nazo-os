@@ -43,7 +43,6 @@ static mut TSS: Tss = Tss {
     iomap_base: core::mem::size_of::<Tss>() as u16,
 };
 
-/// Stack darurat 16 KiB (IST1) khusus untuk Double Fault (#DF) dan (IST2) untuk NMI.
 const DF_STACK_SIZE: usize = 16 * 1024;
 static mut DF_STACK: [u8; DF_STACK_SIZE] = [0; DF_STACK_SIZE];
 static mut NMI_STACK: [u8; DF_STACK_SIZE] = [0; DF_STACK_SIZE];
@@ -78,7 +77,7 @@ impl IdtEntry {
             offset_low: handler as u16,
             selector: 0x08,
             ist,
-            type_attr: 0x8E, // Present, DPL=0, 64-bit Interrupt Gate
+            type_attr: 0x8E,
             offset_mid: (handler >> 16) as u16,
             offset_high: (handler >> 32) as u32,
             reserved: 0,
@@ -87,7 +86,7 @@ impl IdtEntry {
 
     fn new_user(handler: u64) -> Self {
         let mut entry = Self::new(handler, 0);
-        entry.type_attr = 0xEE; // Present, DPL=3, 64-bit Interrupt Gate
+        entry.type_attr = 0xEE;
         entry
     }
 }
@@ -124,15 +123,15 @@ fn init_tss() {
     unsafe {
         let df_stack_top = core::ptr::addr_of!(DF_STACK) as u64 + DF_STACK_SIZE as u64;
         let nmi_stack_top = core::ptr::addr_of!(NMI_STACK) as u64 + DF_STACK_SIZE as u64;
-        TSS.ist[0] = df_stack_top; // IST1 untuk Double Fault
-        TSS.ist[1] = nmi_stack_top; // IST2 untuk NMI
+        TSS.ist[0] = df_stack_top;
+        TSS.ist[1] = nmi_stack_top;
 
         let tss_base = core::ptr::addr_of!(TSS) as u64;
         let tss_limit = (core::mem::size_of::<Tss>() - 1) as u64;
 
         let low = (tss_limit & 0xFFFF)
             | ((tss_base & 0x00FF_FFFF) << 16)
-            | (0x89u64 << 40) // Present, 64-bit TSS (Available)
+            | (0x89u64 << 40)
             | (((tss_limit >> 16) & 0xF) << 48)
             | (((tss_base >> 24) & 0xFF) << 56);
         let high = tss_base >> 32;
@@ -142,7 +141,6 @@ fn init_tss() {
     }
 }
 
-/// Memperbarui `TSS.rsp0` dengan puncak stack kernel milik process yang sedang berjalan.
 pub fn install_syscall_gate(handler: u64) {
     unsafe {
         core::ptr::write(
@@ -158,12 +156,6 @@ pub fn set_kernel_stack(rsp0: u64) {
     }
 }
 
-/// Masuk ke CPL 3 lewat `iretq` dengan stack dan entry point program user.
-///
-/// # Safety
-///
-/// `entry` harus sudah termap di address space aktif dan `stack` harus
-/// menunjuk halaman user yang valid.
 pub unsafe fn enter_user(entry: u64, stack: u64) -> ! {
     unsafe {
         asm!(
@@ -191,9 +183,9 @@ pub unsafe fn enter_user(entry: u64, stack: u64) -> ! {
 fn init_idt() {
     unsafe {
         IDT[0] = IdtEntry::new(isr_de as *const () as u64, 0);
-        IDT[2] = IdtEntry::new(isr_nmi as *const () as u64, 2); // IST2 untuk NMI
+        IDT[2] = IdtEntry::new(isr_nmi as *const () as u64, 2);
         IDT[6] = IdtEntry::new(isr_ud as *const () as u64, 0);
-        IDT[8] = IdtEntry::new(isr_df as *const () as u64, 1); // IST1 untuk Double Fault
+        IDT[8] = IdtEntry::new(isr_df as *const () as u64, 1);
         IDT[13] = IdtEntry::new(isr_gp as *const () as u64, 0);
         IDT[14] = IdtEntry::new(isr_pf as *const () as u64, 0);
         IDT[32] = IdtEntry::new(isr_irq0 as *const () as u64, 0);
@@ -273,7 +265,7 @@ unsafe extern "C" fn isr_irq0() {
 
 extern "C" fn irq0_handler() {
     let tick = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
-    // Batasi log agar serial tidak banjir (cetak tiap 100 tick = 1 detik).
+
     if tick.is_multiple_of(PIT_HZ * 5) {
         println!("pit: uptime {} s ({} ticks)", tick / PIT_HZ, tick);
     }
@@ -281,7 +273,7 @@ extern "C" fn irq0_handler() {
         crate::apic::eoi();
     } else {
         unsafe {
-            outb(0x20, 0x20); // EOI ke Master PIC
+            outb(0x20, 0x20);
         }
     }
     crate::task::on_timer_tick();
@@ -320,26 +312,25 @@ extern "C" fn irq1_handler() {
         crate::apic::eoi();
     } else {
         unsafe {
-            outb(0x20, 0x20); // EOI ke Master PIC
+            outb(0x20, 0x20);
         }
     }
 }
 
 fn init_pic() {
     unsafe {
-        // ICW1: mulai inisialisasi (edge-triggered, cascade, ICW4)
         outb(0x20, 0x11);
         outb(0xA0, 0x11);
-        // ICW2: remap Master PIC -> 0x20 (32), Slave PIC -> 0x28 (40)
+
         outb(0x21, 0x20);
         outb(0xA1, 0x28);
-        // ICW3: Master punya Slave di IRQ2, Slave cascade identity 2
+
         outb(0x21, 0x04);
         outb(0xA1, 0x02);
-        // ICW4: mode 8086
+
         outb(0x21, 0x01);
         outb(0xA1, 0x01);
-        // Unmask IRQ0 (timer) dan IRQ1 (keyboard), mask IRQ lainnya
+
         outb(0x21, 0xFC);
         outb(0xA1, 0xFF);
     }
@@ -348,7 +339,7 @@ fn init_pic() {
 fn init_pit(hz: u64) {
     let divisor = (1_193_182 / hz) as u16;
     unsafe {
-        outb(0x43, 0x36); // Channel 0, lobyte/hibyte, mode 3 (square wave)
+        outb(0x43, 0x36);
         outb(0x40, (divisor & 0xFF) as u8);
         outb(0x40, ((divisor >> 8) & 0xFF) as u8);
     }

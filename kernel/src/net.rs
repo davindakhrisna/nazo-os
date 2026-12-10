@@ -1,8 +1,3 @@
-//! Network stack minimal (M5).
-//!
-//! - Deteksi NIC PCI (Intel e1000 / VirtIO-net) dengan ring RX/TX.
-//! - Protokol Ethernet II, ARP, IPv4, ICMP Echo (ping), dan UDP minimal.
-
 use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -17,11 +12,9 @@ const ETHERTYPE_IPV4: u16 = 0x0800;
 const IP_PROTO_ICMP: u8 = 1;
 const IP_PROTO_UDP: u8 = 17;
 
-// Default QEMU user-mode networking (SLIRP)
 const OUR_IP: [u8; 4] = [10, 0, 2, 15];
 const GATEWAY_IP: [u8; 4] = [10, 0, 2, 2];
 
-// Register Intel e1000
 const E1000_CTRL: u32 = 0x0000;
 const E1000_RCTL: u32 = 0x0100;
 const E1000_TCTL: u32 = 0x0400;
@@ -172,7 +165,7 @@ pub fn send_ethernet(dst_mac: [u8; 6], ethertype: u16, payload: &[u8]) -> bool {
         let desc_ptr = (net.tx_ring_virt as *mut E1000TxDesc).add(net.tx_tail);
         (*desc_ptr).addr = frame_phys;
         (*desc_ptr).length = total_len as u16;
-        (*desc_ptr).cmd = 0x0B; // EOP | IFCS | RS
+        (*desc_ptr).cmd = 0x0B;
         (*desc_ptr).status = 0;
 
         net.tx_tail = (net.tx_tail + 1) % RING_COUNT;
@@ -187,11 +180,11 @@ pub fn send_arp_request(target_ip: [u8; 4]) -> bool {
         return false;
     };
     let mut arp = [0u8; 28];
-    arp[0..2].copy_from_slice(&1u16.to_be_bytes()); // Ethernet
+    arp[0..2].copy_from_slice(&1u16.to_be_bytes());
     arp[2..4].copy_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
     arp[4] = 6;
     arp[5] = 4;
-    arp[6..8].copy_from_slice(&1u16.to_be_bytes()); // Request
+    arp[6..8].copy_from_slice(&1u16.to_be_bytes());
     arp[8..14].copy_from_slice(&net.mac);
     arp[14..18].copy_from_slice(&OUR_IP);
     arp[18..24].copy_from_slice(&[0; 6]);
@@ -208,7 +201,7 @@ pub fn send_ipv4(dst_mac: [u8; 6], dst_ip: [u8; 4], proto: u8, payload: &[u8]) -
     let total_len = 20 + payload.len();
     pkt[0] = 0x45;
     pkt[2..4].copy_from_slice(&(total_len as u16).to_be_bytes());
-    pkt[8] = 64; // TTL
+    pkt[8] = 64;
     pkt[9] = proto;
     pkt[12..16].copy_from_slice(&OUR_IP);
     pkt[16..20].copy_from_slice(&dst_ip);
@@ -221,8 +214,8 @@ pub fn send_ipv4(dst_mac: [u8; 6], dst_ip: [u8; 4], proto: u8, payload: &[u8]) -
 #[allow(dead_code)]
 pub fn send_ping(dst_mac: [u8; 6], dst_ip: [u8; 4], seq: u16) -> bool {
     let mut icmp = [0u8; 12];
-    icmp[0] = 8; // Echo Request
-    icmp[4..6].copy_from_slice(&1u16.to_be_bytes()); // ID
+    icmp[0] = 8;
+    icmp[4..6].copy_from_slice(&1u16.to_be_bytes());
     icmp[6..8].copy_from_slice(&seq.to_be_bytes());
     icmp[8..12].copy_from_slice(b"nazo");
     let csum = checksum(&icmp);
@@ -283,7 +276,6 @@ pub fn init() {
         let tx_virt = mem::phys_to_virt(tx_phys) as u64;
 
         unsafe {
-            // Reset & baca MAC address dari RAL0/RAH0
             mmio_write(
                 mmio_virt,
                 E1000_CTRL,
@@ -300,7 +292,6 @@ pub fn init() {
                 ((rah >> 8) & 0xFF) as u8,
             ];
 
-            // Siapkan RX ring
             for i in 0..RING_COUNT {
                 if let Some(buf_phys) = mem::alloc_zeroed_frame() {
                     let desc = (rx_virt as *mut E1000RxDesc).add(i);
@@ -318,7 +309,6 @@ pub fn init() {
             mmio_write(mmio_virt, E1000_RDT, (RING_COUNT - 1) as u32);
             mmio_write(mmio_virt, E1000_RCTL, 0x02 | 0x8000 | 0x0400_0000);
 
-            // Siapkan TX ring
             mmio_write(mmio_virt, E1000_TDBAL, tx_phys as u32);
             mmio_write(mmio_virt, E1000_TDBAH, (tx_phys >> 32) as u32);
             mmio_write(

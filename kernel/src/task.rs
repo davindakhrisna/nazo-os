@@ -1,9 +1,3 @@
-//! Task dan scheduling round-robin (M2).
-//!
-//! Mengelola thread kernel dengan context switch kooperatif (`yield_now`)
-//! maupun preemptive dari timer IRQ0 (`on_timer_tick`), serta idle thread
-//! saat runqueue kosong.
-
 use core::arch::naked_asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -156,7 +150,6 @@ fn user_trampoline() {
     }
 }
 
-/// Membuat task yang langsung masuk CPL 3 pada address space `pml4`.
 pub fn spawn_user(entry: u64, stack: u64, pml4: u64) -> Option<usize> {
     let id = spawn_in(user_trampoline, pml4)?;
     unsafe {
@@ -166,7 +159,6 @@ pub fn spawn_user(entry: u64, stack: u64, pml4: u64) -> Option<usize> {
     Some(id)
 }
 
-/// Menginisialisasi scheduler dengan Task 0 sebagai idle/boot thread.
 pub fn init() {
     unsafe {
         TASKS[0].state = TaskState::Running;
@@ -181,7 +173,6 @@ pub fn init() {
     test_address_space();
 }
 
-/// Membuat thread kernel baru dan memasukkannya ke runqueue (`Ready`).
 #[allow(dead_code)]
 pub fn spawn(entry: fn()) -> Option<usize> {
     spawn_in(entry, mem::AddressSpace::current().pml4_phys)
@@ -192,7 +183,7 @@ fn spawn_in(entry: fn(), pml4: u64) -> Option<usize> {
         for id in 1..MAX_TASKS {
             if matches!(TASKS[id].state, TaskState::Unused | TaskState::Dead) {
                 let stack_top = core::ptr::addr_of!(STACKS[id]) as u64 + STACK_SIZE as u64;
-                // Taruh alamat `task_trampoline` di puncak stack untuk `ret` dari `switch_context`.
+
                 let rsp = (stack_top - 8) as *mut u64;
                 *rsp = task_trampoline as *const () as u64;
 
@@ -225,7 +216,6 @@ fn schedule() {
         let prev = CURRENT_TASK;
         let mut next = None;
 
-        // Cari task berikutnya yang `Ready` secara round-robin (selain idle task 0).
         for offset in 1..=MAX_TASKS {
             let candidate = (prev + offset) % MAX_TASKS;
             if candidate != 0 && TASKS[candidate].state == TaskState::Ready {
@@ -234,7 +224,6 @@ fn schedule() {
             }
         }
 
-        // Jika tidak ada task worker yang `Ready`, jalankan idle thread (Task 0).
         let next = next.unwrap_or(0);
         if next == prev {
             return;
@@ -264,24 +253,19 @@ fn schedule() {
     }
 }
 
-/// Menyerahkan CPU secara sukarela ke task berikutnya.
 #[allow(dead_code)]
 pub fn yield_now() {
     schedule();
 }
 
-/// Benar kalau task sudah selesai (atau belum pernah dipakai).
 pub fn is_finished(id: usize) -> bool {
     id < MAX_TASKS && unsafe { matches!(TASKS[id].state, TaskState::Dead | TaskState::Unused) }
 }
 
-/// Dipanggil dari handler timer IRQ0 untuk penjadwalan preemptive.
 pub fn on_timer_tick() {
     schedule();
 }
 
-/// Menandai task saat ini selesai (`Dead`), membangunkan task yang menunggu,
-/// lalu berpindah ke task lain.
 pub fn exit_current(code: u64) -> ! {
     unsafe {
         let id = CURRENT_TASK;
@@ -310,7 +294,6 @@ pub fn current_id() -> usize {
     unsafe { CURRENT_TASK }
 }
 
-/// Membuka berkas ramfs dan mengembalikan fd untuk task saat ini.
 pub fn fd_open(data: &'static [u8]) -> Result<u64, Errno> {
     unsafe {
         let tasks = core::ptr::addr_of_mut!(TASKS);
@@ -419,7 +402,6 @@ pub fn fd_close(fd: u64) -> Result<(), Errno> {
     Ok(())
 }
 
-/// Menandai task sebagai PID 1 (`init`).
 pub fn mark_init(id: usize) {
     unsafe {
         INIT_TASK = id;
@@ -435,8 +417,6 @@ pub fn set_pml4(id: usize, pml4: u64) {
     }
 }
 
-/// Menunggu `pid` selesai dan mengembalikan kode keluarnya.
-/// `None` kalau pid tidak dikenal.
 pub fn wait_for(pid: usize) -> Option<u64> {
     if pid >= MAX_TASKS {
         return None;
@@ -474,7 +454,6 @@ pub fn unblock(id: usize) {
     }
 }
 
-/// Mengembalikan total jumlah context switch yang telah terjadi.
 #[allow(dead_code)]
 pub fn context_switches() -> u64 {
     CONTEXT_SWITCHES.load(Ordering::Relaxed)

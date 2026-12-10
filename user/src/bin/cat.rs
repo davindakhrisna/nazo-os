@@ -1,7 +1,3 @@
-//! Aplikasi `cat` - menampilkan isi file ke stdout (`#44`).
-//!
-//! Menunggu `open`/`read`/`close` dari kernel/syslib (#28, #31).
-
 #![no_std]
 #![no_main]
 
@@ -9,12 +5,10 @@ use user::{FD_STDOUT, eprint, write};
 
 user::entry!(main);
 
-/// Abstraksi sumber byte untuk `cat` agar mudah disambungkan ke FD/File di `#31`.
 pub trait ByteSource {
     fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize, &'static str>;
 }
 
-/// Salin seluruh isi `source` ke `FD_STDOUT`.
 pub fn stream_to_stdout<S: ByteSource>(source: &mut S) -> u64 {
     let mut buf = [0u8; 512];
     loop {

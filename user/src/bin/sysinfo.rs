@@ -1,7 +1,3 @@
-//! Aplikasi `sysinfo` - menampilkan ringkasan informasi sistem (`#46`).
-//!
-//! Menunggu syscall `meminfo` dan `uptime` dari kernel.
-
 #![no_std]
 #![no_main]
 
@@ -9,7 +5,6 @@ use user::println;
 
 user::entry!(main);
 
-/// Ringkasan informasi sistem yang dapat diisi oleh syscall kernel.
 #[derive(Debug, Clone, Copy)]
 pub struct SysInfo {
     pub os_name: &'static str,
@@ -19,7 +14,6 @@ pub struct SysInfo {
     pub used_mem_kb: u64,
 }
 
-/// Sumber data `SysInfo` agar mudah disambungkan ke syscall kernel.
 pub trait SysInfoProvider {
     fn fetch(&self) -> SysInfo;
 }

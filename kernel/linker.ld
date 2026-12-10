@@ -1,5 +1,4 @@
-/* Kernel higher-half. Limine memuatnya di alamat virtual hasil link.
- * Tata letak section mengikuti linker script demo Rust Limine (MIT/Apache-2.0). */
+
 
 OUTPUT_FORMAT(elf64-x86-64)
 OUTPUT_ARCH(i386:x86-64)
@@ -7,9 +6,9 @@ ENTRY(_start)
 
 PHDRS
 {
-    text    PT_LOAD FLAGS(0x05); /* eksekusi + baca */
-    rodata  PT_LOAD FLAGS(0x04); /* hanya baca */
-    data    PT_LOAD FLAGS(0x06); /* tulis + baca */
+    text    PT_LOAD FLAGS(0x05); 
+    rodata  PT_LOAD FLAGS(0x04); 
+    data    PT_LOAD FLAGS(0x06); 
     dynamic PT_DYNAMIC FLAGS(0x06);
 }
 
@@ -35,7 +34,7 @@ SECTIONS
     .got : { *(.got) } :data
     .got.plt : { *(.got.plt) } :data
     .data : {
-        /* Limine memindai image yang dimuat untuk mencari marker start/end. */
+        
         KEEP(*(.requests_start))
         KEEP(*(.requests))
         KEEP(*(.requests_end))

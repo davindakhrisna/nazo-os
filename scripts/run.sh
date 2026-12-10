@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build nazo-os, susun FAT tree untuk ESP, lalu boot di QEMU.
-#
-# Jalan di Linux dan macOS. Di Windows pakai scripts/run.ps1.
+
+
+
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -130,7 +130,7 @@ image() {
 		printf '    module_path: boot():/boot/nazo/%s\n' "$name" >>esp/limine.conf
 	done
 
-	# Driver FAT QEMU harus bisa menyentuh file (sumber di Nix store read-only).
+
 	chmod -R u+w esp
 }
 
@@ -162,8 +162,8 @@ run_qemu() {
 	exec qemu-system-x86_64 "${qemu_args[@]}"
 }
 
-# Boot headless, tangkap serial ke smoke.log, lalu pastikan isinya sesuai
-# harapan. Dipakai CI dan bisa dijalankan lokal sebelum push.
+
+
 smoke() {
 	local ovmf log
 	if ! ovmf="$(find_ovmf)"; then
@@ -175,9 +175,9 @@ smoke() {
 	: >"$log"
 
 	echo "==> boot smoke test (timeout ${SMOKE_TIMEOUT:-40}s, log: $log)"
-	# Kernel menulis ke port 0xf4 lewat device isa-debug-exit setelah selesai
-	# boot, jadi QEMU keluar dengan status (0x10 << 1) | 1 = 33. Status lain
-	# berarti kernel panic, hang, atau tidak sampai akhir.
+
+
+
 	local limit="${SMOKE_TIMEOUT:-40}"
 	local qemu_args=(
 		-m 512M

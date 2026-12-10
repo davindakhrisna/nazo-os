@@ -1,5 +1,3 @@
-//! Konsol teks di atas framebuffer Limine. Serial tetap jadi sumber kebenaran.
-
 use crate::boot;
 use crate::font;
 

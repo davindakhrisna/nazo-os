@@ -1,10 +1,3 @@
-//! System library Ring 3.
-//!
-//! Program user memakai `user::entry!(main)` untuk mendapat `_start`, lalu
-//! memanggil pembungkus di sini. ABI syscall: nomor di `rax`, argumen di
-//! `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, hasil di `rax`; nilai negatif
-//! berarti `Errno`.
-
 #![no_std]
 #![feature(alloc_error_handler)]
 
@@ -249,12 +242,6 @@ macro_rules! println {
     }};
 }
 
-/// Definisikan entry point proses.
-///
-/// ```ignore
-/// user::entry!(main);
-/// fn main() { user::println!("hi"); }
-/// ```
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {

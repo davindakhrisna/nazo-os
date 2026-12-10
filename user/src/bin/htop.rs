@@ -1,7 +1,3 @@
-//! Aplikasi `htop` - monitor proses dan memori (`#33`).
-//!
-//! Menunggu syscall daftar proses & memori dari kernel (#29, #31).
-
 #![no_std]
 #![no_main]
 

@@ -1,8 +1,3 @@
-//! Ramfs read-only dari modul Limine (M4).
-//!
-//! Isi filesystem adalah modul yang sudah disalin `boot::init` ke penyimpanan
-//! statis milik kernel, jadi tidak ada I/O disk dan tidak ada alokasi.
-
 use crate::boot;
 use crate::println;
 

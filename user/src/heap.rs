@@ -1,5 +1,3 @@
-//! Alokator heap user-space di atas syscall `brk`.
-
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};

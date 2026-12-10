@@ -1,9 +1,3 @@
-//! Manajemen memori fisik (Physical Frame Allocator) dan virtual (Paging x86_64).
-//!
-//! - Parsing memory map dari Limine untuk menemukan region `MEMMAP_USABLE`.
-//! - Bitmap frame allocator 4 KiB yang disimpan di RAM fisik (diakses lewat HHDM).
-//! - Page table 4-level (PML4 -> PDPT -> PD -> PT) untuk kernel dan address space proses.
-
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
@@ -17,7 +11,6 @@ use crate::{
 pub const PAGE_SIZE: u64 = 4096;
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 
-/// Flag entri page table x86_64.
 #[allow(dead_code)]
 pub mod flags {
     pub const PRESENT: u64 = 1 << 0;
@@ -29,7 +22,6 @@ pub mod flags {
     pub const NO_EXECUTE: u64 = 1 << 63;
 }
 
-/// Spinlock sederhana untuk lingkungan `no_std` tanpa dependensi eksternal.
 pub struct SpinLock<T> {
     locked: AtomicBool,
     data: UnsafeCell<T>,
@@ -81,14 +73,12 @@ impl<T> Drop for SpinLockGuard<'_, T> {
     }
 }
 
-/// Mengubah alamat fisik menjadi pointer virtual menggunakan HHDM offset.
 #[inline]
 pub fn phys_to_virt(phys: u64) -> *mut u8 {
     let offset = boot::hhdm_offset().expect("HHDM offset tidak tersedia");
     (phys + offset) as *mut u8
 }
 
-/// Statistik penggunaan frame fisik 4 KiB.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameStats {
     pub total: usize,
@@ -96,8 +86,6 @@ pub struct FrameStats {
     pub free: usize,
 }
 
-/// Physical Frame Allocator berbasis bitmap (1 bit = 1 frame 4 KiB).
-/// Bit `1` = terpakai/reserved, bit `0` = bebas.
 pub struct FrameAllocator {
     bitmap: &'static mut [u8],
     max_frames: usize,
@@ -122,7 +110,6 @@ impl FrameAllocator {
         map: &[MemoryRegion],
         hhdm: u64,
     ) -> Result<(u64, usize), &'static str> {
-        // 1. Cari alamat fisik tertinggi dari region usable untuk menentukan ukuran bitmap.
         let mut max_phys: u64 = 0;
         for entry in map {
             if entry.kind == MemoryRegionKind::Usable {
@@ -140,7 +127,6 @@ impl FrameAllocator {
         let bitmap_bytes = max_frames.div_ceil(8);
         let bitmap_frames = bitmap_bytes.div_ceil(PAGE_SIZE as usize);
 
-        // 2. Cari region usable yang cukup besar untuk menampung bitmap.
         let mut bitmap_phys: Option<u64> = None;
         for entry in map {
             if entry.kind == MemoryRegionKind::Usable {
@@ -160,14 +146,12 @@ impl FrameAllocator {
         let bitmap_virt = (bitmap_phys + hhdm) as *mut u8;
         let bitmap = unsafe { core::slice::from_raw_parts_mut(bitmap_virt, bitmap_bytes) };
 
-        // 3. Tandai semua frame sebagai terpakai (0xFF) terlebih dahulu.
         bitmap.fill(0xFF);
         self.bitmap = bitmap;
         self.max_frames = max_frames;
         self.free_frames = 0;
         self.next_hint = 1;
 
-        // 4. Bebaskan semua frame di dalam region MEMMAP_USABLE.
         self.total_usable_frames = 0;
         for entry in map {
             if entry.kind != MemoryRegionKind::Usable {
@@ -187,7 +171,6 @@ impl FrameAllocator {
             }
         }
 
-        // 5. Pastikan frame 0 (null), bitmap, dan framebuffer ditandai terpakai.
         self.reserve_range(0, PAGE_SIZE);
         self.reserve_range(bitmap_phys, (bitmap_frames as u64) * PAGE_SIZE);
         if let Some(fb) = boot::framebuffer() {
@@ -230,7 +213,6 @@ impl FrameAllocator {
         }
     }
 
-    /// Mengalokasikan satu frame fisik 4 KiB dan mengembalikan alamat fisiknya.
     pub fn alloc_frame(&mut self) -> Option<u64> {
         if self.free_frames == 0 {
             return None;
@@ -248,7 +230,6 @@ impl FrameAllocator {
         None
     }
 
-    /// Mengalokasikan satu frame fisik 4 KiB dan mengisinya dengan nol.
     pub fn alloc_zeroed_frame(&mut self) -> Option<u64> {
         let phys = self.alloc_frame()?;
         unsafe {
@@ -257,7 +238,6 @@ impl FrameAllocator {
         Some(phys)
     }
 
-    /// Membebaskan satu frame fisik 4 KiB.
     pub fn free_frame(&mut self, phys: u64) {
         let frame = (phys / PAGE_SIZE) as usize;
         if frame > 0 && frame < self.max_frames && self.is_used(frame) {
@@ -295,7 +275,6 @@ pub fn frame_stats() -> FrameStats {
     FRAME_ALLOCATOR.lock().stats()
 }
 
-/// Representasi satu tabel halaman 4 KiB (512 entri @ 64-bit).
 #[repr(C, align(4096))]
 pub struct PageTable {
     pub entries: [u64; 512],
@@ -308,13 +287,11 @@ impl PageTable {
     }
 }
 
-/// Address space virtual (mewakili satu PML4 / `CR3` untuk kernel atau proses).
 pub struct AddressSpace {
     pub pml4_phys: u64,
 }
 
 impl AddressSpace {
-    /// Membaca address space yang sedang aktif dari register `CR3`.
     pub fn current() -> Self {
         let cr3: u64;
         unsafe {
@@ -325,9 +302,6 @@ impl AddressSpace {
         }
     }
 
-    /// Membuat PML4 kernel baru dengan menyalin mapping upper-half (entri 256..512)
-    /// dari CR3 Limine, sehingga kernel, HHDM, framebuffer, dan stack tetap terpetakan,
-    /// sementara lower-half (entri 0..256) dibiarkan kosong.
     pub fn new_kernel() -> Option<Self> {
         let new_pml4_phys = alloc_zeroed_frame()?;
         let current = Self::current();
@@ -343,10 +317,6 @@ impl AddressSpace {
         })
     }
 
-    /// Membuat address space baru untuk proses user:
-    /// - Mengalokasikan PML4 baru yang bersih.
-    /// - Menyalin mapping upper-half kernel (entri 256..512) dari PML4 aktif.
-    /// - Lower-half (entri 0..256) kosong untuk ruang memori proses user.
     pub fn new_user() -> Option<Self> {
         let new_pml4_phys = alloc_zeroed_frame()?;
         let current = Self::current();
@@ -362,7 +332,6 @@ impl AddressSpace {
         })
     }
 
-    /// Memetakan satu halaman virtual 4 KiB ke frame fisik tertentu.
     #[allow(dead_code)]
     pub fn map_page(&mut self, virt: u64, phys: u64, page_flags: u64) -> Result<(), &'static str> {
         if !virt.is_multiple_of(PAGE_SIZE) || !phys.is_multiple_of(PAGE_SIZE) {
@@ -390,7 +359,6 @@ impl AddressSpace {
         Ok(())
     }
 
-    /// Menghapus mapping satu halaman virtual 4 KiB.
     #[allow(dead_code)]
     pub fn unmap_page(&mut self, virt: u64) -> Option<u64> {
         let pml4_idx = ((virt >> 39) & 0x1FF) as usize;
@@ -414,8 +382,6 @@ impl AddressSpace {
         }
     }
 
-    /// Menerjemahkan alamat virtual menjadi alamat fisik menggunakan page table ini.
-    /// Mendukung halaman 4 KiB serta huge page 2 MiB / 1 GiB.
     pub fn translate(&self, virt: u64) -> Option<u64> {
         let pml4_idx = ((virt >> 39) & 0x1FF) as usize;
         let pdpt_idx = ((virt >> 30) & 0x1FF) as usize;
@@ -456,15 +422,12 @@ impl AddressSpace {
         }
     }
 
-    /// Mengaktifkan address space ini dengan memuat `pml4_phys` ke register `CR3`.
     pub unsafe fn activate(&self) {
         unsafe {
             asm!("mov cr3, {}", in(reg) self.pml4_phys, options(nostack, preserves_flags));
         }
     }
 
-    /// Mengalokasikan frame zeroed dan memetakannya sebagai halaman user.
-    /// Mengembalikan alamat fisik frame supaya pemanggil bisa mengisi isinya.
     pub fn map_user(&mut self, virt: u64, page_flags: u64) -> Result<u64, &'static str> {
         let frame = alloc_zeroed_frame().ok_or("kehabisan frame fisik untuk halaman user")?;
         if let Err(err) = self.map_page(virt, frame, page_flags | flags::USER_ACCESSIBLE) {
@@ -474,8 +437,6 @@ impl AddressSpace {
         Ok(frame)
     }
 
-    /// Melepas seluruh mapping lower-half beserta frame yang dipakainya.
-    /// Upper-half tidak disentuh karena dipakai bersama dengan kernel.
     pub fn destroy(self) {
         unsafe {
             let pml4 = PageTable::from_phys(self.pml4_phys);
@@ -596,7 +557,6 @@ pub fn init() {
         (stats.free as u64 * PAGE_SIZE) / 1024
     );
 
-    // Uji alokasi dan pembebasan frame fisik berulang kali tanpa panic.
     let mut test_frames = [0u64; 4];
     for slot in &mut test_frames {
         if let Some(frame) = alloc_frame() {

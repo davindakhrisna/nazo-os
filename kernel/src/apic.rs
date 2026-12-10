@@ -1,9 +1,3 @@
-//! Dukungan Local APIC (xAPIC / x2APIC) dan I/O APIC (M5).
-//!
-//! - Mendeteksi Local APIC & I/O APIC dari tabel ACPI MADT via `boot::rsdp()`.
-//! - Menonaktifkan PIC 8259 klasik, mengaktifkan APIC Timer (100 Hz),
-//!   dan mengarahkan IRQ keyboard (IRQ1) serta disk (IRQ14) lewat I/O APIC.
-
 use core::arch::asm;
 use core::ptr::{read_unaligned, read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +9,6 @@ const IA32_APIC_BASE_MSR: u32 = 0x1B;
 const APIC_BASE_ENABLE: u64 = 1 << 11;
 const APIC_BASE_X2APIC: u64 = 1 << 10;
 
-// Offset register xAPIC MMIO
 const LAPIC_ID: u32 = 0x020;
 const LAPIC_EOI: u32 = 0x0B0;
 const LAPIC_SVR: u32 = 0x0F0;
@@ -23,7 +16,6 @@ const LAPIC_LVT_TIMER: u32 = 0x320;
 const LAPIC_TIMER_INITCNT: u32 = 0x380;
 const LAPIC_TIMER_DIV: u32 = 0x3E0;
 
-// Base MSR untuk x2APIC
 const X2APIC_MSR_BASE: u32 = 0x800;
 
 static APIC_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -212,7 +204,6 @@ pub fn init() {
         offset += entry_hdr.length as usize;
     }
 
-    // Matikan 8259 PIC klasik
     unsafe {
         outb(0x21, 0xFF);
         outb(0xA1, 0xFF);
@@ -238,10 +229,8 @@ pub fn init() {
         }
         wrmsr(IA32_APIC_BASE_MSR, apic_base);
 
-        // Aktifkan Local APIC via Spurious Interrupt Vector Register (vector 0xFF)
         lapic_write(LAPIC_SVR, 0x100 | 0xFF);
 
-        // Konfigurasi APIC Timer (vektor 32, mode periodik, divide by 16)
         lapic_write(LAPIC_TIMER_DIV, 0x03);
         lapic_write(LAPIC_LVT_TIMER, 0x20000 | 32);
         lapic_write(LAPIC_TIMER_INITCNT, 100_000);
@@ -264,8 +253,8 @@ pub fn init() {
             mem::flags::PRESENT | mem::flags::WRITABLE | mem::flags::NO_CACHE,
         );
         unsafe {
-            ioapic_redirect(io_virt, 1, 33, lapic_id); // Keyboard (IRQ1 -> vector 33)
-            ioapic_redirect(io_virt, 14, 46, lapic_id); // Primary Disk (IRQ14 -> vector 46)
+            ioapic_redirect(io_virt, 1, 33, lapic_id);
+            ioapic_redirect(io_virt, 14, 46, lapic_id);
         }
         println!(
             "apic: {} enabled (lapic_id={}, ioapic=0x{:x}, timer=100Hz)",

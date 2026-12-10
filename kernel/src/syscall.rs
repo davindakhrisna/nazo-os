@@ -1,8 +1,3 @@
-//! Entry dan dispatch system call lewat gate `int 0x80` (M3).
-//!
-//! ABI: nomor syscall di `rax`, argumen di `rdi`, `rsi`, `rdx`, nilai balik
-//! di `rax` (negatif berarti `Errno`).
-
 use core::arch::asm;
 
 use shared::{

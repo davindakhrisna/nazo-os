@@ -1,9 +1,3 @@
-//! Driver disk / block device (M5).
-//!
-//! - Enumerasi PCI untuk menemukan controller penyimpanan (IDE/ATA, SATA/AHCI).
-//! - Pembacaan sektor 512-byte menggunakan ATA PIO LBA48.
-//! - Abstraksi `BlockDevice` untuk layer filesystem.
-
 use core::arch::asm;
 
 use crate::console::{inb, outb};
@@ -108,16 +102,13 @@ impl BlockDevice for AtaPio {
                 return Err("no primary ATA drive present");
             }
 
-            // Pilih Master drive (LBA mode)
             outb(ATA_DRIVE_SELECT, 0x40);
 
-            // LBA48: kirim byte tinggi (24..47) terlebih dahulu
             outb(ATA_SECTOR_COUNT, 0);
             outb(ATA_LBA_LOW, ((lba >> 24) & 0xFF) as u8);
             outb(ATA_LBA_MID, ((lba >> 32) & 0xFF) as u8);
             outb(ATA_LBA_HIGH, ((lba >> 40) & 0xFF) as u8);
 
-            // LBA48: kirim byte rendah (0..23) dan jumlah sektor = 1
             outb(ATA_SECTOR_COUNT, 1);
             outb(ATA_LBA_LOW, (lba & 0xFF) as u8);
             outb(ATA_LBA_MID, ((lba >> 8) & 0xFF) as u8);

@@ -1,5 +1,5 @@
 [toolchain]
-# Dipin: crate limine memakai fitur nightly. Ubah tanggalnya untuk memperbarui.
+
 channel = "nightly-2026-11-26"
 profile = "minimal"
 components = ["rust-src", "llvm-tools", "rust-analyzer", "rustfmt", "clippy"]

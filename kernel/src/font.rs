@@ -1,5 +1,3 @@
-//! Font bitmap 8x16 untuk konsol framebuffer (ASCII 32..126, DejaVu Sans Mono).
-
 pub const WIDTH: usize = 8;
 pub const HEIGHT: usize = 16;
 pub const FIRST: u8 = 32;

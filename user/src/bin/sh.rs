@@ -1,18 +1,12 @@
 #![no_std]
 #![no_main]
 
-//! Kerangka shell interaktif (`sh`) untuk nazo-os (Ring 3).
-//!
-//! Input dari `stdin` masih berupa stub sampai kernel dan `user/src/lib.rs`
-//! menyediakan syscall `read`, `exec`, dan `wait`.
-
 user::entry!(main);
 
 const PROMPT: &str = "nazo> ";
 const MAX_LINE_LEN: usize = 256;
 const MAX_ARGS: usize = 16;
 
-/// Penampung baris input dengan kapasitas tetap (tanpa allocator/heap).
 struct LineBuffer {
     bytes: [u8; MAX_LINE_LEN],
     len: usize,
@@ -52,7 +46,6 @@ impl LineBuffer {
     }
 }
 
-/// Hasil pemecahan satu baris perintah menjadi nama perintah dan argumennya.
 struct Command<'a> {
     name: &'a str,
     args: [&'a str; MAX_ARGS],
@@ -105,10 +98,6 @@ fn parse_u64(text: &str) -> Option<u64> {
     Some(value)
 }
 
-/// Stub pembacaan 1 byte dari `FD_STDIN`.
-///
-/// TODO: ganti isi fungsi ini dengan `user::read(FD_STDIN, &mut buf)` setelah
-/// system library (`user/src/lib.rs`) dan kernel (`SYS_READ`) siap.
 fn read_stdin_byte() -> Option<u8> {
     None
 }
@@ -184,10 +173,6 @@ fn execute_builtin(cmd: &Command<'_>) -> Option<ExecOutcome> {
     }
 }
 
-/// Stub peluncur program eksternal (seperti `htop`).
-///
-/// TODO: sambungkan ke `user::exec` + `user::wait` setelah `SYS_EXEC` dan
-/// `SYS_WAIT` tersedia di kernel dan `user/src/lib.rs`.
 fn execute_external(cmd: &Command<'_>) -> ExecOutcome {
     user::println!(
         "sh: perintah '{}' belum bisa dijalankan ({} argumen; exec/wait belum tersedia)",

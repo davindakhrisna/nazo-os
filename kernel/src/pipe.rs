@@ -1,5 +1,3 @@
-//! Pipe IPC antar proses (atau antar fd) dengan buffer ring statis.
-
 const PIPE_SIZE: usize = 4096;
 pub const MAX_PIPES: usize = 4;
 

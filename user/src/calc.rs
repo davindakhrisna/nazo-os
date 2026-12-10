@@ -1,6 +1,3 @@
-//! Parser dan evaluator ekspresi aritmatika bilangan bulat (`no_std`, tanpa alokasi heap).
-
-/// Kesalahan saat mem-parse atau mengevaluasi ekspresi.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalcError {
     Empty,
@@ -11,7 +8,6 @@ pub enum CalcError {
     Overflow,
 }
 
-/// Evaluasi ekspresi aritmatika integer (`+`, `-`, `*`, `/`, unary `-`, dan `(...)`).
 pub fn eval(input: &str) -> Result<i64, CalcError> {
     let mut parser = Parser::new(input.as_bytes());
     parser.skip_ws();
@@ -64,7 +60,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // expr := term (('+' | '-') term)*
     fn parse_expr(&mut self) -> Result<i64, CalcError> {
         let mut lhs = self.parse_term()?;
         loop {
@@ -86,7 +81,6 @@ impl<'a> Parser<'a> {
         Ok(lhs)
     }
 
-    // term := unary (('*' | '/') unary)*
     fn parse_term(&mut self) -> Result<i64, CalcError> {
         let mut lhs = self.parse_unary()?;
         loop {
@@ -111,7 +105,6 @@ impl<'a> Parser<'a> {
         Ok(lhs)
     }
 
-    // unary := ('+' | '-') unary | primary
     fn parse_unary(&mut self) -> Result<i64, CalcError> {
         self.skip_ws();
         match self.peek() {
@@ -128,7 +121,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // primary := '(' expr ')' | number
     fn parse_primary(&mut self) -> Result<i64, CalcError> {
         self.skip_ws();
         match self.peek() {

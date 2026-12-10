@@ -30,7 +30,7 @@
       );
   in {
     devShells = forAllSystems (pkgs: let
-      # Crate limine butuh nightly.
+
       rustToolchain = pkgs.rust-bin.nightly.latest.default.override {
         extensions = [
           "rust-src"
@@ -41,7 +41,7 @@
         ];
         targets = ["x86_64-unknown-none"];
       };
-      # Limine tidak dipaketkan untuk darwin; developer macOS mengunduhnya sendiri.
+
       linuxOnly = pkgs.lib.optional (!pkgs.stdenv.hostPlatform.isDarwin);
     in {
       default = pkgs.mkShell {

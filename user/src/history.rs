@@ -1,5 +1,3 @@
-//! Riwayat perintah shell (`#50`) menggunakan ring-buffer statis tanpa alokasi heap.
-
 pub const MAX_HISTORY: usize = 32;
 pub const MAX_CMD_LEN: usize = 128;
 
@@ -22,7 +20,6 @@ impl Entry {
     }
 }
 
-/// Menyimpan hingga `MAX_HISTORY` perintah terakhir dengan navigasi `prev`/`next`.
 pub struct History {
     entries: [Entry; MAX_HISTORY],
     count: usize,
@@ -46,7 +43,6 @@ impl History {
         }
     }
 
-    /// Tambahkan perintah ke riwayat (mengabaikan baris kosong atau duplikat berurutan).
     pub fn push(&mut self, cmd: &str) {
         let trimmed = cmd.trim();
         if trimmed.is_empty() {
@@ -80,7 +76,6 @@ impl History {
         Some(self.entries[idx].as_str())
     }
 
-    /// Navigasi mundur (panah Atas) ke perintah sebelumnya.
     pub fn prev(&mut self) -> Option<&str> {
         if self.count == 0 {
             return None;
@@ -94,7 +89,6 @@ impl History {
         self.get_from_latest(next_offset)
     }
 
-    /// Navigasi maju (panah Bawah) ke perintah lebih baru, atau `None` jika kembali ke prompt kosong.
     pub fn forward(&mut self) -> Option<&str> {
         match self.cursor {
             None | Some(0) => {
@@ -131,13 +125,13 @@ mod tests {
         let mut h = History::new();
         h.push("ls");
         h.push("cd /bin");
-        h.push("cd /bin"); // duplikat berurutan diabaikan
-        h.push("   "); // kosong diabaikan
+        h.push("cd /bin");
+        h.push("   ");
 
         assert_eq!(h.prev(), Some("cd /bin"));
         assert_eq!(h.prev(), Some("ls"));
-        assert_eq!(h.prev(), Some("ls")); // mentok di paling lama
+        assert_eq!(h.prev(), Some("ls"));
         assert_eq!(h.forward(), Some("cd /bin"));
-        assert_eq!(h.forward(), None); // kembali ke prompt kosong
+        assert_eq!(h.forward(), None);
     }
 }

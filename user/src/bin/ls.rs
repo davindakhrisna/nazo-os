@@ -1,7 +1,3 @@
-//! Aplikasi `ls` - menampilkan daftar isi direktori (`#45`).
-//!
-//! Menunggu `ramfs` dan syscall `open`/`read`/`close` (#27, #28).
-
 #![no_std]
 #![no_main]
 

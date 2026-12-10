@@ -1,8 +1,3 @@
-//! Loader ELF64 untuk program user (M3).
-//!
-//! Memuat modul Limine bertipe ET_EXEC atau static PIE (ET_DYN) ke address
-//! space user di alamat tetap, termasuk menerapkan relokasi `R_X86_64_RELATIVE`.
-
 use core::mem::size_of;
 use core::ptr;
 
@@ -332,9 +327,6 @@ pub fn init() {
     .destroy();
 }
 
-/// Mengganti image proses yang sedang berjalan dengan ELF di `path`.
-/// Kalau sukses, frame syscall diarahkan ke entry program baru sehingga
-/// `iretq` dari stub langsung masuk ke program tersebut.
 pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared::Errno> {
     let module = boot::find_module(path).ok_or(shared::Errno::NotFound)?;
     let mut space = AddressSpace::new_user().ok_or(shared::Errno::OutOfMemory)?;

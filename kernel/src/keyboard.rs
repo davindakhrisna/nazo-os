@@ -1,8 +1,3 @@
-//! Driver keyboard PS/2 (IRQ1, Scancode Set 1, Layout US).
-//!
-//! Membaca scancode dari port `0x60`, menerjemahkan press/release,
-//! shift/capslock, backspace, enter, dan tombol panah ke dalam ring buffer.
-
 use core::arch::asm;
 
 use crate::console::inb;
@@ -89,7 +84,6 @@ pub fn init() {
     println!("keyboard: PS/2 driver ready (IRQ1, US layout)");
 }
 
-/// Dipanggil dari handler IRQ1 (vektor 33).
 pub fn on_irq1() {
     let scancode = unsafe { inb(0x60) };
     let mut kb = KEYBOARD.lock();
@@ -152,13 +146,11 @@ pub fn on_irq1() {
     }
 }
 
-/// Mengambil satu key event dari ring buffer (non-blocking).
 #[allow(dead_code)]
 pub fn pop_event() -> Option<KeyEvent> {
     KEYBOARD.lock().pop()
 }
 
-/// Membaca input dari stdin (blocking sampai minimal 1 karakter/tombol ditekan).
 #[allow(dead_code)]
 pub fn read_stdin(buf: &mut [u8]) -> usize {
     if buf.is_empty() {

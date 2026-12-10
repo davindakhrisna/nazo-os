@@ -1,8 +1,5 @@
-//! Daftar perintah bawaan dan informasi bantuan untuk shell/user-space (`#48`).
-
 use crate::println;
 
-/// Metadata satu perintah user-space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandInfo {
     pub name: &'static str,
@@ -10,7 +7,6 @@ pub struct CommandInfo {
     pub usage: &'static str,
 }
 
-/// Daftar perintah yang tersedia di `nazo-os`.
 pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "help",
@@ -54,12 +50,10 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
 ];
 
-/// Cari informasi perintah berdasarkan nama.
 pub fn find_command(name: &str) -> Option<&'static CommandInfo> {
     COMMANDS.iter().find(|cmd| cmd.name == name)
 }
 
-/// Cetak semua daftar perintah yang tersedia.
 pub fn print_all() {
     println!("Perintah yang tersedia:");
     for cmd in COMMANDS {
@@ -68,7 +62,6 @@ pub fn print_all() {
     println!("\nKetik `help <perintah>` untuk melihat cara penggunaan.");
 }
 
-/// Cetak detail bantuan untuk satu perintah. Mengembalikan `false` jika tidak ditemukan.
 pub fn print_command(name: &str) -> bool {
     match find_command(name) {
         Some(cmd) => {

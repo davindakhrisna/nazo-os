@@ -1,10 +1,3 @@
-//! Semua interaksi dengan Limine ada di sini.
-//!
-//! Static request diletakkan di section linker `.requests`; Limine mengisinya
-//! sebelum lompat ke `_start`. `boot::init()` menyalin semua data penting
-//! (memory map, HHDM offset, framebuffer, modul) ke penyimpanan statis milik
-//! kernel sebelum region bootloader-reclaimable dipakai ulang.
-
 use limine::memmap::{
     MEMMAP_ACPI_NVS, MEMMAP_ACPI_RECLAIMABLE, MEMMAP_BAD_MEMORY, MEMMAP_BOOTLOADER_RECLAIMABLE,
     MEMMAP_EXECUTABLE_AND_MODULES, MEMMAP_FRAMEBUFFER, MEMMAP_RESERVED, MEMMAP_USABLE,
@@ -125,8 +118,6 @@ static mut MEMMAP_LEN: usize = 0;
 static mut MODULES_STORAGE: [ModuleInfo; MAX_MODULES] = [ModuleInfo::empty(); MAX_MODULES];
 static mut MODULES_LEN: usize = 0;
 
-/// Menyalin semua response Limine ke penyimpanan statis milik kernel.
-/// Harus dipanggil satu kali di awal `_start` sebelum memori bootloader direklaim.
 pub fn init() {
     unsafe {
         if INITIALIZED {
