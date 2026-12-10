@@ -35,7 +35,7 @@ pub fn render_dashboard(uptime_ticks: u64, mem: &MemSummary, procs: &[ProcEntry]
 
 fn wait_for_tick_or_quit(last_tick: u64) -> bool {
     let mut key = [0u8; 1];
-    for _ in 0..1000 {
+    loop {
         if let Ok(n) = read(FD_STDIN, &mut key)
             && n > 0
             && (key[0] == b'q' || key[0] == b'Q' || key[0] == 0x03)
@@ -47,7 +47,6 @@ fn wait_for_tick_or_quit(last_tick: u64) -> bool {
         }
         core::hint::spin_loop();
     }
-    false
 }
 
 fn main() -> u64 {

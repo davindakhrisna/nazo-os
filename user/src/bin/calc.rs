@@ -13,10 +13,7 @@ fn read_line(buf: &mut [u8]) -> Option<usize> {
     loop {
         match read(FD_STDIN, &mut byte) {
             Ok(0) => {
-                if len == 0 {
-                    return None;
-                }
-                return Some(len);
+                core::hint::spin_loop();
             }
             Ok(_) => match byte[0] {
                 b'\n' | b'\r' => {
