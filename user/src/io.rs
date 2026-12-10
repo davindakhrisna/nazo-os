@@ -1,0 +1,93 @@
+//! Abstraksi file descriptor dan stream I/O (M4).
+
+use core::fmt;
+
+use crate::{Errno, FD_STDERR, FD_STDOUT, SysResult, close, open, read, write};
+
+/// Berkas yang dibuka lewat syscall `open`.
+pub struct File {
+    fd: u64,
+}
+
+impl File {
+    pub fn open(path: &str) -> Result<Self, Errno> {
+        open(path, 0).map(|fd| Self { fd })
+    }
+
+    pub fn from_raw_fd(fd: u64) -> Self {
+        Self { fd }
+    }
+
+    pub fn fd(&self) -> u64 {
+        self.fd
+    }
+
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, Errno> {
+        read(self.fd, buf).map(|n| n as usize)
+    }
+
+    pub fn write(&mut self, buf: &[u8]) -> SysResult {
+        write(self.fd, buf)
+    }
+
+    pub fn close(self) -> Result<(), Errno> {
+        close(self.fd).map(|_| ())
+    }
+}
+
+impl fmt::Write for File {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let _ = write(self.fd, text.as_bytes());
+        Ok(())
+    }
+}
+
+pub struct Stdout;
+
+impl Stdout {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn write(&mut self, buf: &[u8]) -> SysResult {
+        write(FD_STDOUT, buf)
+    }
+}
+
+impl Default for Stdout {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Write for Stdout {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let _ = write(FD_STDOUT, text.as_bytes());
+        Ok(())
+    }
+}
+
+pub struct Stderr;
+
+impl Stderr {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn write(&mut self, buf: &[u8]) -> SysResult {
+        write(FD_STDERR, buf)
+    }
+}
+
+impl Default for Stderr {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Write for Stderr {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let _ = write(FD_STDERR, text.as_bytes());
+        Ok(())
+    }
+}

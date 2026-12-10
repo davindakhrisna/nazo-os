@@ -23,6 +23,18 @@ fn main() {
         Err(err) => user::println!("init: open /sh gagal: {:?}", err),
     }
 
+    match user::io::File::open("/sh") {
+        Ok(mut file) => {
+            let mut header = [0u8; 4];
+            match file.read(&mut header) {
+                Ok(read) => user::println!("init: io::File /sh -> {} byte {:02x?}", read, header),
+                Err(err) => user::println!("init: io::File read gagal: {:?}", err),
+            }
+            let _ = file.close();
+        }
+        Err(err) => user::println!("init: io::File open gagal: {:?}", err),
+    }
+
     let mut probe = [0u8; 1];
     user::println!("init: read(99) -> {:?}", user::read(99, &mut probe));
 

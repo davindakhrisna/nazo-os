@@ -10,6 +10,7 @@
 pub mod calc;
 pub mod help;
 pub mod history;
+pub mod io;
 pub mod path;
 pub mod tui;
 
