@@ -173,103 +173,107 @@ ensure_data_disk() {
 }
 
 smoke() {
-	ensure_data_disk
-	local ovmf log
+	local ovmf
 	if ! ovmf="$(find_ovmf)"; then
 		echo "error: OVMF firmware not found. Set OVMF_CODE to edk2-x86_64-code.fd." >&2
 		exit 1
 	fi
 
-	log="${SMOKE_LOG:-$ROOT/smoke.log}"
-	: >"$log"
-
-	echo "==> boot smoke test (timeout ${SMOKE_TIMEOUT:-40}s, log: $log)"
-
-
-
+	local log="${SMOKE_LOG:-$ROOT/smoke.log}"
+	local log2="${log}.boot2"
 	local limit="${SMOKE_TIMEOUT:-40}"
-	local qemu_args=(
-		-m 512M
-		-no-reboot
-		-display none
-		-serial "file:$log"
-		-device "isa-debug-exit,iobase=0xf4,iosize=0x04"
-		-drive "if=pflash,format=raw,readonly=on,file=$ovmf"
-		-drive "format=raw,file=fat:rw:esp"
-		-drive "format=raw,file=$ROOT/disk.img,index=1"
-	)
-	local rc=0
-	set +e
-	if command -v timeout >/dev/null 2>&1; then
-		timeout --foreground "$limit" qemu-system-x86_64 "${qemu_args[@]}"
-		rc=$?
-	else
-		qemu-system-x86_64 "${qemu_args[@]}" &
-		local pid=$!
-		local waited=0
-		while kill -0 "$pid" 2>/dev/null && ((waited < limit)); do
-			sleep 1
-			waited=$((waited + 1))
-		done
-		if kill -0 "$pid" 2>/dev/null; then
-			kill "$pid" 2>/dev/null
-			rc=124
-		fi
-		wait "$pid" 2>/dev/null
-		local wait_rc=$?
-		if [[ "$rc" -eq 0 ]]; then
-			rc=$wait_rc
-		fi
-	fi
-	set -e
+	rm -f "$ROOT/disk.img"
+	ensure_data_disk
 
-	local expected=(
-		"nazo-os kernel v"
-		"gdt: loaded"
-		"boot: Limine base revision: ok"
-		"boot: requests honored: entry true, stack true"
-		"boot: module: /boot/nazo/init"
-		"boot: module: /boot/nazo/sh"
-		"init: uptime"
-		"init: stat /sh"
-		"init: seek+dup"
-		"init: stdin"
-		"init: pointer liar -> Err(InvalidArgument)"
-		"fb: uji ANSI"
-		"nazo-os: boot complete, halting"
-	)
-	local failed=0 line
-	if [[ "$rc" -eq 124 ]]; then
-		echo "error: timeout ${limit}s, kernel tidak selesai boot" >&2
-		failed=1
-	elif [[ "$rc" -ne 33 && "$rc" -ne 0 ]]; then
-		echo "error: QEMU keluar dengan status $rc, seharusnya 33 atau 0 (ACPI shutdown)" >&2
-		failed=1
-	fi
-	for line in "${expected[@]}"; do
-		if ! grep -qF -- "$line" "$log"; then
-			echo "error: serial log tidak memuat: $line" >&2
+	run_boot() {
+		local target="$1"
+		: >"$target"
+		local qemu_args=(
+			-m 512M
+			-no-reboot
+			-display none
+			-serial "file:$target"
+			-device "isa-debug-exit,iobase=0xf4,iosize=0x04"
+			-drive "if=pflash,format=raw,readonly=on,file=$ovmf"
+			-drive "format=raw,file=fat:rw:esp"
+			-drive "format=raw,file=$ROOT/disk.img,index=1"
+		)
+		if command -v timeout >/dev/null 2>&1; then
+			timeout --foreground "$limit" qemu-system-x86_64 "${qemu_args[@]}"
+		else
+			qemu-system-x86_64 "${qemu_args[@]}"
+		fi
+	}
+
+	check_log() {
+		local target="$1"
+		shift
+		local line failed=0
+		for line in "$@"; do
+			if ! grep -qF -- "$line" "$target"; then
+				echo "error: serial log $target tidak memuat: $line" >&2
+				failed=1
+			fi
+		done
+		if grep -qiE 'panic|triple fault|page fault' "$target"; then
+			echo "error: kernel melaporkan fault di serial ($target)" >&2
 			failed=1
 		fi
-	done
+		return $failed
+	}
+
+	echo "==> boot 1 smoke test (timeout ${limit}s, log: $log)"
+	local rc=0 status=0
+	run_boot "$log"
+	rc=$?
+	if [[ "$rc" -ne 33 && "$rc" -ne 0 ]]; then
+		echo "error: QEMU boot 1 keluar dengan status $rc, seharusnya 33 atau 0 (ACPI shutdown)" >&2
+		status=1
+	fi
+	check_log "$log" \
+		"nazo-os kernel v" \
+		"gdt: loaded" \
+		"boot: Limine base revision: ok" \
+		"boot: requests honored: entry true, stack true" \
+		"boot: module: /boot/nazo/init" \
+		"boot: module: /boot/nazo/sh" \
+		"init: uptime" \
+		"init: stat /sh" \
+		"init: seek+dup" \
+		"init: stdin" \
+		"init: pointer liar -> Err(InvalidArgument)" \
+		"fb: uji ANSI" \
+		"init: persist dibuat" \
+		"fs: sync node ke disk ok" \
+		"nazo-os: boot complete, halting" || status=1
+
+	echo "==> boot 2 smoke test (timeout ${limit}s, log: $log2)"
+	run_boot "$log2"
+	rc=$?
+	if [[ "$rc" -ne 33 && "$rc" -ne 0 ]]; then
+		echo "error: QEMU boot 2 keluar dengan status $rc" >&2
+		status=1
+	fi
+	check_log "$log2" \
+		"fs: mount ok" \
+		'init: persist ada "nazo"' \
+		"nazo-os: boot complete, halting" || status=1
+
 	if ! grep -qE 'elf: cleanup PID 1 .*delta 0' "$log"; then
 		echo "error: resource proses tidak kembali ke kondisi awal" >&2
-		failed=1
-	fi
-	if grep -qiE 'panic|triple fault|page fault' "$log"; then
-		echo "error: kernel melaporkan fault di serial" >&2
-		failed=1
+		status=1
 	fi
 
-	if [[ "$failed" -ne 0 ]]; then
-		echo "--- serial log ---" >&2
+	if [[ "$status" -ne 0 ]]; then
+		echo "--- serial log boot 1 ---" >&2
 		cat "$log" >&2
+		echo "--- serial log boot 2 ---" >&2
+		cat "$log2" >&2
 		exit 1
 	fi
 
-	echo "==> boot ok, serial log bersih"
+	echo "==> boot ok, persistensi lintas reboot terverifikasi"
 }
-
 case "${1:-run}" in
 build)
 	build
