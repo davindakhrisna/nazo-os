@@ -144,8 +144,14 @@ unsafe fn ioapic_redirect(base_virt: u64, irq: u8, vector: u8, lapic_id: u8) {
 }
 
 fn find_madt() -> Option<u64> {
-    let rsdp_phys = boot::rsdp()?;
-    let rsdp = unsafe { read_unaligned(mem::phys_to_virt(rsdp_phys) as *const Rsdp) };
+    let rsdp_addr = boot::rsdp()?;
+    let hhdm = boot::hhdm_offset().unwrap_or(0);
+    let rsdp_ptr = if rsdp_addr >= hhdm {
+        rsdp_addr as *const Rsdp
+    } else {
+        mem::phys_to_virt(rsdp_addr) as *const Rsdp
+    };
+    let rsdp = unsafe { read_unaligned(rsdp_ptr) };
     if &rsdp.signature != b"RSD PTR " {
         return None;
     }
