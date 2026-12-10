@@ -101,7 +101,10 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
             None => errno(Errno::NotFound),
         },
         SYS_EXEC => sys_exec(frame, frame.rdi, frame.rsi),
-        SYS_BRK | SYS_OPEN | SYS_READ | SYS_CLOSE => errno(Errno::NotSupported),
+        SYS_OPEN => sys_open(frame.rdi, frame.rsi, frame.rdx, frame.cs),
+        SYS_READ => sys_read(frame.rdi, frame.rsi, frame.rdx, frame.cs),
+        SYS_CLOSE => sys_close(frame.rdi),
+        SYS_BRK => errno(Errno::NotSupported),
         _ => errno(Errno::InvalidArgument),
     }
 }
@@ -127,6 +130,51 @@ fn sys_write(fd: u64, buf: u64, len: u64, cs: u64) -> u64 {
     let bytes = unsafe { core::slice::from_raw_parts(buf as *const u8, len as usize) };
     console::write_bytes(bytes);
     len
+}
+
+fn user_str(ptr: u64, len: u64, cs: u64) -> Option<&'static str> {
+    if len == 0 || len > 256 {
+        return None;
+    }
+    if cs & 0x3 == 0x3 && ptr >= 0x0000_8000_0000_0000 {
+        return None;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
+    core::str::from_utf8(bytes).ok()
+}
+
+fn sys_open(ptr: u64, len: u64, _flags: u64, cs: u64) -> u64 {
+    let Some(path) = user_str(ptr, len, cs) else {
+        return errno(Errno::InvalidArgument);
+    };
+    let Some(data) = crate::fs::find(path) else {
+        return errno(Errno::NotFound);
+    };
+    match crate::task::fd_open(data) {
+        Ok(fd) => fd,
+        Err(err) => errno(err),
+    }
+}
+
+fn sys_read(fd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
+    if len == 0 {
+        return 0;
+    }
+    if len > MAX_WRITE || (cs & 0x3 == 0x3 && ptr >= 0x0000_8000_0000_0000) {
+        return errno(Errno::InvalidArgument);
+    }
+    let buffer = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) };
+    match crate::task::fd_read(fd, buffer) {
+        Ok(read) => read as u64,
+        Err(err) => errno(err),
+    }
+}
+
+fn sys_close(fd: u64) -> u64 {
+    match crate::task::fd_close(fd) {
+        Ok(()) => 0,
+        Err(err) => errno(err),
+    }
 }
 
 fn sys_exec(frame: &mut Frame, ptr: u64, len: u64) -> u64 {
