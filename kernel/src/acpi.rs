@@ -358,7 +358,7 @@ pub fn reboot() -> ! {
                     1 => outb(info.reset_reg.address as u16, info.reset_value),
                     0 => {
                         let virt = mem::phys_to_virt(info.reset_reg.address);
-                        write_volatile(virt as *mut u8, info.reset_value);
+                        write_volatile(virt, info.reset_value);
                     }
                     _ => {}
                 }
