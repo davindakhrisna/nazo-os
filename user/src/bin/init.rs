@@ -66,6 +66,11 @@ fn main() {
         Err(err) => user::println!("init: pipe gagal: {:?}", err),
     }
 
+    user::println!(
+        "init: pointer liar -> {:?}",
+        user::syscall3(user::SYS_WRITE, 1, 0xdead_0000, 8)
+    );
+
     let mut probe = [0u8; 1];
     user::println!("init: read(99) -> {:?}", user::read(99, &mut probe));
 
