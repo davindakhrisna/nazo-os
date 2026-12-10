@@ -53,6 +53,26 @@ fn main() {
     let sum: u64 = numbers.iter().sum();
     user::println!("init: heap Vec {} elemen, jumlah {}", numbers.len(), sum);
 
+    let mut pipe_fds = [0u64; 2];
+    match user::pipe(&mut pipe_fds) {
+        Ok(_) => {
+            let (read_fd, write_fd) = (pipe_fds[0], pipe_fds[1]);
+            let written = user::write(write_fd, b"halo pipe").unwrap_or(0);
+            let mut buffer = [0u8; 16];
+            let read = user::read(read_fd, &mut buffer).unwrap_or(0) as usize;
+            let text = core::str::from_utf8(&buffer[..read]).unwrap_or("?");
+            user::println!(
+                "init: pipe {} byte masuk, {} byte keluar: {:?}",
+                written,
+                read,
+                text
+            );
+            let _ = user::close(read_fd);
+            let _ = user::close(write_fd);
+        }
+        Err(err) => user::println!("init: pipe gagal: {:?}", err),
+    }
+
     let mut probe = [0u8; 1];
     user::println!("init: read(99) -> {:?}", user::read(99, &mut probe));
 

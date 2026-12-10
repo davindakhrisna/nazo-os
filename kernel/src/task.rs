@@ -51,17 +51,28 @@ impl Context {
 }
 
 #[derive(Clone, Copy)]
+pub enum FdKind {
+    Empty,
+    File { data: &'static [u8], offset: usize },
+    Pipe { pipe: usize, read: bool },
+}
+
+impl FdKind {
+    pub const fn pipe(pipe: usize, read: bool) -> Self {
+        Self::Pipe { pipe, read }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Fd {
-    data: &'static [u8],
-    offset: usize,
+    kind: FdKind,
     used: bool,
 }
 
 impl Fd {
     const fn empty() -> Self {
         Self {
-            data: &[],
-            offset: 0,
+            kind: FdKind::Empty,
             used: false,
         }
     }
@@ -299,8 +310,7 @@ pub fn fd_open(data: &'static [u8]) -> Result<u64, Errno> {
         for (slot, fd) in fds.iter_mut().enumerate().skip(3) {
             if !fd.used {
                 *fd = Fd {
-                    data,
-                    offset: 0,
+                    kind: FdKind::File { data, offset: 0 },
                     used: true,
                 };
                 return Ok(slot as u64);
@@ -321,11 +331,20 @@ pub fn fd_read(fd: u64, buf: &mut [u8]) -> Result<usize, Errno> {
         if !entry.used {
             return Err(Errno::BadFileDescriptor);
         }
-        let remaining = entry.data.len().saturating_sub(entry.offset);
-        let take = remaining.min(buf.len());
-        buf[..take].copy_from_slice(&entry.data[entry.offset..entry.offset + take]);
-        entry.offset += take;
-        Ok(take)
+        match entry.kind {
+            FdKind::File { data, offset } => {
+                let remaining = data.len().saturating_sub(offset);
+                let take = remaining.min(buf.len());
+                buf[..take].copy_from_slice(&data[offset..offset + take]);
+                entry.kind = FdKind::File {
+                    data,
+                    offset: offset + take,
+                };
+                Ok(take)
+            }
+            FdKind::Pipe { pipe, read: true } => Ok(crate::pipe::read(pipe, buf)),
+            _ => Err(Errno::BadFileDescriptor),
+        }
     }
 }
 
@@ -336,6 +355,38 @@ pub fn brk_of(id: usize) -> u64 {
 pub fn set_brk(id: usize, value: u64) {
     unsafe {
         TASKS[id].brk = value;
+    }
+}
+
+pub fn fd_alloc(kind: FdKind) -> Option<u64> {
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        let fds = &mut (*tasks)[CURRENT_TASK].fds;
+        for (slot, fd) in fds.iter_mut().enumerate().skip(3) {
+            if !fd.used {
+                *fd = Fd { kind, used: true };
+                return Some(slot as u64);
+            }
+        }
+    }
+    None
+}
+
+pub fn fd_write(fd: u64, data: &[u8]) -> Result<usize, Errno> {
+    let index = fd as usize;
+    if !(3..MAX_FDS).contains(&index) {
+        return Err(Errno::BadFileDescriptor);
+    }
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        let entry = &mut (*tasks)[CURRENT_TASK].fds[index];
+        if !entry.used {
+            return Err(Errno::BadFileDescriptor);
+        }
+        match entry.kind {
+            FdKind::Pipe { pipe, read: false } => Ok(crate::pipe::write(pipe, data)),
+            _ => Err(Errno::BadFileDescriptor),
+        }
     }
 }
 
@@ -350,7 +401,12 @@ pub fn fd_close(fd: u64) -> Result<(), Errno> {
         if !entry.used {
             return Err(Errno::BadFileDescriptor);
         }
-        *entry = Fd::empty();
+        if let FdKind::Pipe { pipe, read } = entry.kind {
+            *entry = Fd::empty();
+            crate::pipe::close(pipe, read);
+        } else {
+            *entry = Fd::empty();
+        }
     }
     Ok(())
 }

@@ -20,6 +20,7 @@ mod heap;
 mod keyboard;
 mod mem;
 mod net;
+mod pipe;
 mod syscall;
 mod task;
 
