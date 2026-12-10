@@ -29,3 +29,7 @@ shared = { path = "../shared" }
 [[bin]]
 name = "sysinfo"
 path = "src/bin/sysinfo.rs"
+
+[[bin]]
+name = "ls"
+path = "src/bin/ls.rs"
