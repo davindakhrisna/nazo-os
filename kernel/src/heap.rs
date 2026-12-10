@@ -68,9 +68,17 @@ impl Heap {
     }
 
     fn grow(&mut self, need: usize) -> bool {
-        let bytes = ((need + HEADER + PAGE_SIZE as usize - 1) & !(PAGE_SIZE as usize - 1))
-            .max(PAGE_SIZE as usize);
-        if self.total + bytes > HEAP_MAX_BYTES {
+        let Some(padded) = need
+            .checked_add(HEADER)
+            .and_then(|value| value.checked_add(PAGE_SIZE as usize - 1))
+        else {
+            return false;
+        };
+        let bytes = (padded & !(PAGE_SIZE as usize - 1)).max(PAGE_SIZE as usize);
+        let Some(new_total) = self.total.checked_add(bytes) else {
+            return false;
+        };
+        if new_total > HEAP_MAX_BYTES {
             return false;
         }
 
@@ -80,15 +88,16 @@ impl Heap {
         };
 
         let addr = phys_to_virt(phys) as usize;
-        self.total += bytes;
-        self.free += bytes;
+        self.total = new_total;
+        self.free = self.free.saturating_add(bytes);
         self.chunks += 1;
         self.insert(addr, bytes);
         true
     }
 
     fn alloc(&mut self, size: usize) -> Option<*mut u8> {
-        let want = ((size.max(1) + HEAP_ALIGN - 1) & !(HEAP_ALIGN - 1)) + HEADER;
+        let aligned = size.max(1).checked_add(HEAP_ALIGN - 1)? & !(HEAP_ALIGN - 1);
+        let want = aligned.checked_add(HEADER)?;
         let mut prev = 0usize;
         let mut cur = self.head;
 
@@ -98,7 +107,7 @@ impl Heap {
 
             if size >= want {
                 let next = unsafe { (*block).next };
-                let rest = cur + want;
+                let rest = cur.checked_add(want)?;
 
                 if size - want >= MIN_BLOCK {
                     unsafe {
@@ -150,6 +159,9 @@ impl Heap {
     }
 
     fn dealloc(&mut self, addr: usize) {
+        if addr < HEADER {
+            return;
+        }
         let block = addr - HEADER;
         let size = unsafe { (*(block as *const FreeBlock)).size };
         let mut cur = self.head;
@@ -194,6 +206,9 @@ unsafe impl GlobalAlloc for KernelAllocator {
     }
 
     unsafe fn dealloc(&self, addr: *mut u8, _layout: Layout) {
+        if addr.is_null() {
+            return;
+        }
         HEAP.lock().dealloc(addr as usize);
     }
 }
