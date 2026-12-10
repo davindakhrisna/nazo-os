@@ -48,8 +48,17 @@ impl Heap {
         if !self.init() {
             return false;
         }
-        let step = need.max(PAGE);
-        let want = (self.end + step + ALIGN - 1) & !(ALIGN - 1);
+        let Some(step) = need.checked_add(HEADER).map(|value| value.max(PAGE)) else {
+            return false;
+        };
+        let Some(padded) = self
+            .end
+            .checked_add(step)
+            .and_then(|value| value.checked_add(ALIGN - 1))
+        else {
+            return false;
+        };
+        let want = padded & !(ALIGN - 1);
         let Ok(new_end) = brk(want as u64) else {
             return false;
         };
@@ -187,11 +196,9 @@ impl Drop for Guard {
 
 unsafe impl GlobalAlloc for UserAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        assert!(
-            layout.align() <= ALIGN,
-            "heap user: alignment {} belum didukung",
-            layout.align()
-        );
+        if layout.align() > ALIGN {
+            return ptr::null_mut();
+        }
         let _guard = lock();
         let heap = unsafe { &mut *ptr::addr_of_mut!(HEAP) };
         loop {

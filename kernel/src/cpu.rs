@@ -673,11 +673,8 @@ pub fn init() {
     }
 }
 
-pub fn exit(kode: u8) -> ! {
-    unsafe {
-        outb(0xf4, kode);
-    }
-    halt_loop()
+pub fn exit(_kode: u8) -> ! {
+    crate::acpi::shutdown()
 }
 
 pub fn halt_loop() -> ! {

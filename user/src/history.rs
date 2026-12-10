@@ -55,7 +55,13 @@ impl History {
             return;
         }
         let bytes = trimmed.as_bytes();
-        let copy_len = bytes.len().min(MAX_CMD_LEN);
+        let mut copy_len = bytes.len().min(MAX_CMD_LEN);
+        while copy_len > 0 && !trimmed.is_char_boundary(copy_len) {
+            copy_len -= 1;
+        }
+        if copy_len == 0 {
+            return;
+        }
         let mut entry = Entry::empty();
         entry.buf[..copy_len].copy_from_slice(&bytes[..copy_len]);
         entry.len = copy_len;

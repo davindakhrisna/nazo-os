@@ -102,6 +102,29 @@ fn main() {
         Err(err) => user::println!("init: stdin gagal: {:?}", err),
     }
 
+    let mut dup_fds = [0u64; 2];
+    if user::pipe(&mut dup_fds).is_ok() {
+        let (read_fd, write_fd) = (dup_fds[0], dup_fds[1]);
+        match user::dup(write_fd) {
+            Ok(write_dup) => {
+                let _ = user::close(write_fd);
+                let written = user::write(write_dup, b"dup").unwrap_or(0);
+                let mut buffer = [0u8; 8];
+                let read = user::read(read_fd, &mut buffer).unwrap_or(0) as usize;
+                let text = core::str::from_utf8(&buffer[..read]).unwrap_or("?");
+                user::println!(
+                    "init: pipe dup {} byte masuk, {} keluar {:?}",
+                    written,
+                    read,
+                    text
+                );
+                let _ = user::close(write_dup);
+                let _ = user::close(read_fd);
+            }
+            Err(err) => user::println!("init: pipe dup gagal: {:?}", err),
+        }
+    }
+
     let mut probe = [0u8; 1];
     user::println!("init: read(99) -> {:?}", user::read(99, &mut probe));
 
@@ -133,6 +156,24 @@ fn main() {
         text,
         user::unlink("/tmp/halo").is_ok()
     );
+
+    let mut persist = [0u8; 16];
+    match user::open("/persist", 0) {
+        Ok(fd) => {
+            let read = user::read(fd, &mut persist).unwrap_or(0) as usize;
+            let _ = user::close(fd);
+            let text = core::str::from_utf8(&persist[..read]).unwrap_or("?");
+            user::println!("init: persist ada {:?}", text);
+        }
+        Err(_) => {
+            if let Ok(fd) = user::open("/persist", 1) {
+                let _ = user::write(fd, b"nazo");
+                let _ = user::close(fd);
+            }
+            user::println!("init: persist dibuat");
+        }
+    }
+    user::println!("init: sync {:?}", user::sync());
 
     user::println!("init: menjalankan {}", SHELL_PATH);
     if let Err(err) = user::exec(SHELL_PATH) {

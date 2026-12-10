@@ -3,8 +3,8 @@ pub const MAX_PIPES: usize = 4;
 
 struct Pipe {
     used: bool,
-    read_open: bool,
-    write_open: bool,
+    read_refs: usize,
+    write_refs: usize,
     head: usize,
     len: usize,
     buf: [u8; PIPE_SIZE],
@@ -14,8 +14,8 @@ impl Pipe {
     const fn empty() -> Self {
         Self {
             used: false,
-            read_open: false,
-            write_open: false,
+            read_refs: 0,
+            write_refs: 0,
             head: 0,
             len: 0,
             buf: [0; PIPE_SIZE],
@@ -43,8 +43,8 @@ pub fn create() -> Option<(u64, u64)> {
     };
 
     let pipe = pipe_mut(id);
-    pipe.read_open = true;
-    pipe.write_open = true;
+    pipe.read_refs = 1;
+    pipe.write_refs = 1;
     Some((read_fd, write_fd))
 }
 
@@ -53,8 +53,8 @@ pub fn alloc_slot() -> Option<usize> {
         let pipe = pipe_mut(id);
         if !pipe.used {
             pipe.used = true;
-            pipe.read_open = false;
-            pipe.write_open = false;
+            pipe.read_refs = 0;
+            pipe.write_refs = 0;
             pipe.head = 0;
             pipe.len = 0;
             return Some(id);
@@ -63,8 +63,29 @@ pub fn alloc_slot() -> Option<usize> {
     None
 }
 
-pub fn read(id: usize, out: &mut [u8]) -> usize {
+pub fn retain(id: usize, read_end: bool) {
+    if id >= MAX_PIPES {
+        return;
+    }
     let pipe = pipe_mut(id);
+    if !pipe.used {
+        return;
+    }
+    if read_end {
+        pipe.read_refs = pipe.read_refs.saturating_add(1);
+    } else {
+        pipe.write_refs = pipe.write_refs.saturating_add(1);
+    }
+}
+
+pub fn read(id: usize, out: &mut [u8]) -> usize {
+    if id >= MAX_PIPES {
+        return 0;
+    }
+    let pipe = pipe_mut(id);
+    if !pipe.used || pipe.read_refs == 0 {
+        return 0;
+    }
     let take = pipe.len.min(out.len());
     for (index, slot) in out.iter_mut().take(take).enumerate() {
         *slot = pipe.buf[(pipe.head + index) % PIPE_SIZE];
@@ -75,7 +96,13 @@ pub fn read(id: usize, out: &mut [u8]) -> usize {
 }
 
 pub fn write(id: usize, data: &[u8]) -> usize {
+    if id >= MAX_PIPES {
+        return 0;
+    }
     let pipe = pipe_mut(id);
+    if !pipe.used || pipe.write_refs == 0 {
+        return 0;
+    }
     let space = PIPE_SIZE - pipe.len;
     let take = space.min(data.len());
     let tail = (pipe.head + pipe.len) % PIPE_SIZE;
@@ -87,13 +114,19 @@ pub fn write(id: usize, data: &[u8]) -> usize {
 }
 
 pub fn close(id: usize, read_end: bool) {
-    let pipe = pipe_mut(id);
-    if read_end {
-        pipe.read_open = false;
-    } else {
-        pipe.write_open = false;
+    if id >= MAX_PIPES {
+        return;
     }
-    if !pipe.read_open && !pipe.write_open {
+    let pipe = pipe_mut(id);
+    if !pipe.used {
+        return;
+    }
+    if read_end {
+        pipe.read_refs = pipe.read_refs.saturating_sub(1);
+    } else {
+        pipe.write_refs = pipe.write_refs.saturating_sub(1);
+    }
+    if pipe.read_refs == 0 && pipe.write_refs == 0 {
         *pipe = Pipe::empty();
     }
 }

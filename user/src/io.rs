@@ -2,17 +2,20 @@ use core::fmt;
 
 use crate::{Errno, FD_STDERR, FD_STDOUT, SysResult, close, open, read, write};
 
+const CHUNK: usize = 4096;
+
 pub struct File {
     fd: u64,
+    closed: bool,
 }
 
 impl File {
     pub fn open(path: &str) -> Result<Self, Errno> {
-        open(path, 0).map(|fd| Self { fd })
+        open(path, 0).map(|fd| Self { fd, closed: false })
     }
 
     pub fn from_raw_fd(fd: u64) -> Self {
-        Self { fd }
+        Self { fd, closed: false }
     }
 
     pub fn fd(&self) -> u64 {
@@ -27,15 +30,32 @@ impl File {
         write(self.fd, buf)
     }
 
-    pub fn close(self) -> Result<(), Errno> {
+    pub fn close(mut self) -> Result<(), Errno> {
+        self.closed = true;
         close(self.fd).map(|_| ())
     }
 }
 
+impl Drop for File {
+    fn drop(&mut self) {
+        if !self.closed {
+            let _ = close(self.fd);
+        }
+    }
+}
+
+fn write_all(fd: u64, mut bytes: &[u8]) -> fmt::Result {
+    while !bytes.is_empty() {
+        let take = bytes.len().min(CHUNK);
+        write(fd, &bytes[..take]).map_err(|_| fmt::Error)?;
+        bytes = &bytes[take..];
+    }
+    Ok(())
+}
+
 impl fmt::Write for File {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        let _ = write(self.fd, text.as_bytes());
-        Ok(())
+        write_all(self.fd, text.as_bytes())
     }
 }
 
@@ -59,8 +79,7 @@ impl Default for Stdout {
 
 impl fmt::Write for Stdout {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        let _ = write(FD_STDOUT, text.as_bytes());
-        Ok(())
+        write_all(FD_STDOUT, text.as_bytes())
     }
 }
 
@@ -84,7 +103,6 @@ impl Default for Stderr {
 
 impl fmt::Write for Stderr {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        let _ = write(FD_STDERR, text.as_bytes());
-        Ok(())
+        write_all(FD_STDERR, text.as_bytes())
     }
 }

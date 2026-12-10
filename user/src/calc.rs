@@ -6,7 +6,10 @@ pub enum CalcError {
     UnmatchedParen,
     DivisionByZero,
     Overflow,
+    TooDeep,
 }
+
+const MAX_DEPTH: usize = 64;
 
 pub fn eval(input: &str) -> Result<i64, CalcError> {
     let mut parser = Parser::new(input.as_bytes());
@@ -25,11 +28,28 @@ pub fn eval(input: &str) -> Result<i64, CalcError> {
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
+        Self {
+            bytes,
+            pos: 0,
+            depth: 0,
+        }
+    }
+
+    fn enter(&mut self) -> Result<(), CalcError> {
+        if self.depth >= MAX_DEPTH {
+            return Err(CalcError::TooDeep);
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
     }
 
     fn is_eof(&self) -> bool {
@@ -41,7 +61,14 @@ impl<'a> Parser<'a> {
     }
 
     fn peek_char(&self) -> Option<char> {
-        self.peek().map(|b| b as char)
+        let rest = self.bytes.get(self.pos..)?;
+        if rest.is_empty() {
+            return None;
+        }
+        core::str::from_utf8(rest)
+            .ok()
+            .and_then(|s| s.chars().next())
+            .or_else(|| Some(rest[0] as char))
     }
 
     fn next(&mut self) -> Option<u8> {
@@ -109,13 +136,18 @@ impl<'a> Parser<'a> {
         self.skip_ws();
         match self.peek() {
             Some(b'-') => {
+                self.enter()?;
                 self.pos += 1;
-                let val = self.parse_unary()?;
-                val.checked_neg().ok_or(CalcError::Overflow)
+                let res = self.parse_unary();
+                self.leave();
+                res?.checked_neg().ok_or(CalcError::Overflow)
             }
             Some(b'+') => {
+                self.enter()?;
                 self.pos += 1;
-                self.parse_unary()
+                let res = self.parse_unary();
+                self.leave();
+                res
             }
             _ => self.parse_primary(),
         }
@@ -125,8 +157,11 @@ impl<'a> Parser<'a> {
         self.skip_ws();
         match self.peek() {
             Some(b'(') => {
+                self.enter()?;
                 self.pos += 1;
-                let val = self.parse_expr()?;
+                let val = self.parse_expr();
+                self.leave();
+                let val = val?;
                 self.skip_ws();
                 match self.next() {
                     Some(b')') => Ok(val),
@@ -134,7 +169,7 @@ impl<'a> Parser<'a> {
                 }
             }
             Some(b) if b.is_ascii_digit() => self.parse_number(),
-            Some(b) => Err(CalcError::UnexpectedChar(b as char)),
+            Some(_) => Err(CalcError::UnexpectedChar(self.peek_char().unwrap_or('?'))),
             None => Err(CalcError::UnexpectedEnd),
         }
     }

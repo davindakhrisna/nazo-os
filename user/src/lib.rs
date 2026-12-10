@@ -15,8 +15,8 @@ use core::fmt::{self, Write};
 
 pub use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
-    SYS_GETPID, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN, SYS_STAT, SYS_TIME,
-    SYS_UNLINK, SYS_WAIT, SYS_WRITE, SysResult,
+    SYS_GETPID, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN, SYS_STAT, SYS_SYNC,
+    SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE, SysResult,
 };
 
 fn decode(raw: u64) -> SysResult {
@@ -227,6 +227,10 @@ pub fn unlink(path: &str) -> SysResult {
     syscall2(SYS_UNLINK, path.as_ptr() as u64, path.len() as u64)
 }
 
+pub fn sync() -> SysResult {
+    syscall0(SYS_SYNC)
+}
+
 pub fn exit(code: u64) -> ! {
     let _ = syscall1(SYS_EXIT, code);
     halt()
@@ -278,13 +282,29 @@ macro_rules! println {
     }};
 }
 
+pub trait Termination {
+    fn terminate(self) -> u64;
+}
+
+impl Termination for () {
+    fn terminate(self) -> u64 {
+        0
+    }
+}
+
+impl Termination for u64 {
+    fn terminate(self) -> u64 {
+        self
+    }
+}
+
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
         #[unsafe(no_mangle)]
         pub extern "C" fn _start() -> ! {
-            $main();
-            $crate::exit(0)
+            let code = $crate::Termination::terminate($main());
+            $crate::exit(code)
         }
     };
 }
@@ -299,11 +319,12 @@ fn alloc_error(layout: core::alloc::Layout) -> ! {
         layout.size(),
         layout.align()
     );
-    halt()
+    crate::exit(1)
 }
 
 #[cfg(not(test))]
 #[panic_handler]
-fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
-    halt()
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    crate::eprint!("user: panic {}\n", info);
+    crate::exit(1)
 }

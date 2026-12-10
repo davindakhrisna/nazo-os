@@ -5,3 +5,5 @@ result
 /.cache/
 /docs/.scratchpad/
 /smoke.log
+/disk.img
+/smoke.log.*
