@@ -223,6 +223,14 @@ pub fn init() {
 
     unsafe {
         LAPIC_VIRT = mem::phys_to_virt(lapic_phys) as u64;
+        if !use_x2apic {
+            let mut space = mem::AddressSpace::current();
+            let _ = space.map_page(
+                LAPIC_VIRT,
+                lapic_phys,
+                mem::flags::PRESENT | mem::flags::WRITABLE | mem::flags::NO_CACHE,
+            );
+        }
         let mut apic_base = rdmsr(IA32_APIC_BASE_MSR);
         apic_base |= APIC_BASE_ENABLE;
         if use_x2apic {
@@ -249,6 +257,12 @@ pub fn init() {
 
     if let Some(io_phys) = ioapic_phys {
         let io_virt = mem::phys_to_virt(io_phys) as u64;
+        let mut space = mem::AddressSpace::current();
+        let _ = space.map_page(
+            io_virt,
+            io_phys,
+            mem::flags::PRESENT | mem::flags::WRITABLE | mem::flags::NO_CACHE,
+        );
         unsafe {
             ioapic_redirect(io_virt, 1, 33, lapic_id); // Keyboard (IRQ1 -> vector 33)
             ioapic_redirect(io_virt, 14, 46, lapic_id); // Primary Disk (IRQ14 -> vector 46)
