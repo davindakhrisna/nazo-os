@@ -32,6 +32,8 @@ pub const SYS_GETARGS: u64 = 19;
 pub const SYS_SLEEP: u64 = 20;
 pub const SYS_POLL: u64 = 21;
 pub const SYS_READDIR: u64 = 22;
+pub const SYS_KILL: u64 = 23;
+pub const SYS_SET_FG: u64 = 24;
 
 pub const FD_STDIN: u64 = 0;
 pub const FD_STDOUT: u64 = 1;
@@ -80,6 +82,8 @@ mod tests {
             SYS_SLEEP,
             SYS_POLL,
             SYS_READDIR,
+            SYS_KILL,
+            SYS_SET_FG,
         ];
         for (index, number) in numbers.iter().enumerate() {
             for other in &numbers[index + 1..] {

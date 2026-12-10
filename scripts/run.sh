@@ -161,6 +161,7 @@ run_qemu() {
 	else
 		: >"$ROOT/serial.log"
 		qemu_args+=(-serial "file:$ROOT/serial.log" -no-reboot)
+		qemu_args+=(-netdev user,id=n0 -device e1000,netdev=n0)
 		if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && qemu-system-x86_64 -display help 2>/dev/null | grep -qx gtk; then
 			qemu_args+=(-display gtk,zoom-to-fit=on)
 		fi
@@ -205,6 +206,8 @@ smoke() {
 			-display none
 			-serial "file:$target"
 			-device "isa-debug-exit,iobase=0xf4,iosize=0x04"
+			-netdev "user,id=n0"
+			-device "e1000,netdev=n0"
 			-drive "if=pflash,format=raw,readonly=on,file=$ovmf"
 			-drive "format=raw,file=fat:rw:esp"
 			-drive "format=raw,file=$ROOT/disk.img,index=1"

@@ -47,7 +47,7 @@ static ENTRY: EntryPointRequest = EntryPointRequest::new(crate::_start);
 static REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
 
 pub const MAX_MEMMAP_REGIONS: usize = 128;
-pub const MAX_MODULES: usize = 16;
+pub const MAX_MODULES: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryRegionKind {

@@ -32,6 +32,7 @@ const E1000_RAL0: u32 = 0x5400;
 const E1000_RAH0: u32 = 0x5404;
 
 const RING_COUNT: usize = 32;
+const MMIO_BASE: u64 = 0xFFFF_9000_0000_0000;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
@@ -231,6 +232,23 @@ pub fn send_ethernet(dst_mac: [u8; 6], ethertype: u16, payload: &[u8]) -> bool {
     send_ethernet_locked(net, dst_mac, ethertype, payload)
 }
 
+static ARP_SENT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn probe_task() {
+    for _ in 0..30 {
+        poll();
+        crate::task::sleep_current(200);
+    }
+}
+
+pub fn poll() {
+    use core::sync::atomic::Ordering;
+    if !ARP_SENT.load(Ordering::Relaxed) && send_arp_request(GATEWAY_IP) {
+        ARP_SENT.store(true, Ordering::Relaxed);
+    }
+    poll_rx();
+}
+
 #[allow(dead_code)]
 pub fn send_arp_request(target_ip: [u8; 4]) -> bool {
     let mut guard = NET.lock();
@@ -331,15 +349,21 @@ pub fn init() {
         pci_write_u32(bus, dev, 0, 0x04, cmd | 0x06);
     }
 
-    let mmio_virt = mem::phys_to_virt(mmio_phys) as u64;
+    let mmio_virt = MMIO_BASE;
     let mut space = mem::AddressSpace::current();
-    for page in 0..8u64 {
+    for page in 0..32u64 {
         let offset = page * mem::PAGE_SIZE;
-        let _ = space.map_page(
-            mmio_virt + offset,
-            mmio_phys + offset,
-            mem::flags::PRESENT | mem::flags::WRITABLE | mem::flags::NO_CACHE,
-        );
+        if space
+            .map_page_keep(
+                mmio_virt + offset,
+                mmio_phys + offset,
+                mem::flags::PRESENT | mem::flags::WRITABLE | mem::flags::NO_CACHE,
+            )
+            .is_err()
+        {
+            println!("net: gagal memetakan MMIO");
+            return;
+        }
     }
 
     if vendor == 0x8086 {
@@ -487,6 +511,18 @@ fn handle_packet(net: &mut NetState, pkt: &[u8]) {
                 "net: rx ARP op={} from {}.{}.{}.{}",
                 op, sender_ip[0], sender_ip[1], sender_ip[2], sender_ip[3]
             );
+            if op == 2 {
+                let mut icmp = [0u8; 12];
+                icmp[0] = 8;
+                icmp[4..6].copy_from_slice(&1u16.to_be_bytes());
+                icmp[6..8].copy_from_slice(&1u16.to_be_bytes());
+                icmp[8..12].copy_from_slice(b"nazo");
+                let csum = checksum(&icmp);
+                icmp[2..4].copy_from_slice(&csum.to_be_bytes());
+                if send_ipv4_locked(net, src_mac, sender_ip, IP_PROTO_ICMP, &icmp) {
+                    println!("net: ping gateway 10.0.2.2 terkirim");
+                }
+            }
         }
         ETHERTYPE_IPV4 if payload.len() >= 20 => {
             let ihl = ((payload[0] & 0x0F) as usize) * 4;
@@ -497,6 +533,22 @@ fn handle_packet(net: &mut NetState, pkt: &[u8]) {
             let src_ip = [payload[12], payload[13], payload[14], payload[15]];
             let dst_ip = [payload[16], payload[17], payload[18], payload[19]];
             let l4 = &payload[ihl..];
+
+            if proto == IP_PROTO_UDP && l4.len() >= 8 && dst_ip == OUR_IP {
+                let sport = u16::from_be_bytes([l4[0], l4[1]]);
+                let dport = u16::from_be_bytes([l4[2], l4[3]]);
+                if dport == 7 {
+                    let payload = &l4[8..];
+                    let mut udp = [0u8; 512];
+                    let len = payload.len().min(udp.len() - 8);
+                    udp[0..2].copy_from_slice(&7u16.to_be_bytes());
+                    udp[2..4].copy_from_slice(&sport.to_be_bytes());
+                    udp[4..6].copy_from_slice(&((len + 8) as u16).to_be_bytes());
+                    udp[8..8 + len].copy_from_slice(&payload[..len]);
+                    send_ipv4_locked(net, src_mac, src_ip, IP_PROTO_UDP, &udp[..8 + len]);
+                    println!("net: UDP echo balas {} byte", len);
+                }
+            }
 
             if proto == IP_PROTO_ICMP && l4.len() >= 8 {
                 let icmp_type = l4[0];

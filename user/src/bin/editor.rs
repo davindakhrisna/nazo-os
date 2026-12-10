@@ -3,20 +3,20 @@
 
 use user::eprint;
 
-const MAX: usize = 1024;
+const MAX: usize = 4096;
 const DEFAULT_FILE: &str = "catatan.txt";
 
 user::entry!(main);
 
 struct Out {
-    data: [u8; 2048],
+    data: [u8; 4600],
     len: usize,
 }
 
 impl Out {
     fn new() -> Self {
         Self {
-            data: [0; 2048],
+            data: [0; 4600],
             len: 0,
         }
     }
