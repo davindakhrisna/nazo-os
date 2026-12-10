@@ -6,6 +6,7 @@
 #![no_std]
 #![no_main]
 
+mod apic;
 mod boot;
 mod console;
 mod cpu;
@@ -31,6 +32,7 @@ pub unsafe extern "C" fn _start() -> ! {
 
     boot::print_summary();
     mem::init();
+    apic::init();
     task::init();
 
     println!("----------------------------------------");

@@ -227,8 +227,12 @@ extern "C" fn irq0_handler() {
     if tick.is_multiple_of(PIT_HZ * 5) {
         println!("pit: uptime {} s ({} ticks)", tick / PIT_HZ, tick);
     }
-    unsafe {
-        outb(0x20, 0x20); // EOI ke Master PIC
+    if crate::apic::is_enabled() {
+        crate::apic::eoi();
+    } else {
+        unsafe {
+            outb(0x20, 0x20); // EOI ke Master PIC
+        }
     }
     crate::task::on_timer_tick();
 }
