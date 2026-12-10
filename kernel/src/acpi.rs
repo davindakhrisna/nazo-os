@@ -268,7 +268,10 @@ pub fn init() {
     let sdt = unsafe { read_unaligned(fadt_virt as *const SdtHeader) };
     let fadt_len = sdt.length as usize;
     if fadt_len < core::mem::size_of::<FadtV1>() {
-        println!("acpi: FADT terlalu pendek ({} byte), fallback ke QEMU debug port", fadt_len);
+        println!(
+            "acpi: FADT terlalu pendek ({} byte), fallback ke QEMU debug port",
+            fadt_len
+        );
         return;
     }
 
@@ -304,9 +307,8 @@ pub fn init() {
             0,
         )
     };
-    let reset_supported = fadt_len >= 129
-        && (fadt.flags & FADT_FLAG_RESET_REG_SUP) != 0
-        && reset_reg.address != 0;
+    let reset_supported =
+        fadt_len >= 129 && (fadt.flags & FADT_FLAG_RESET_REG_SUP) != 0 && reset_reg.address != 0;
 
     let info = AcpiPowerInfo {
         pm1a_cnt_blk: fadt.pm1a_cnt_blk as u16,
