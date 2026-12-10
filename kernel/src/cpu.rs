@@ -184,12 +184,20 @@ fn init_idt() {
     unsafe {
         IDT[0] = IdtEntry::new(isr_de as *const () as u64, 0);
         IDT[2] = IdtEntry::new(isr_nmi as *const () as u64, 2);
+        IDT[3] = IdtEntry::new(isr_bp as *const () as u64, 0);
         IDT[6] = IdtEntry::new(isr_ud as *const () as u64, 0);
         IDT[8] = IdtEntry::new(isr_df as *const () as u64, 1);
+        IDT[11] = IdtEntry::new(isr_np as *const () as u64, 0);
+        IDT[12] = IdtEntry::new(isr_ss as *const () as u64, 0);
         IDT[13] = IdtEntry::new(isr_gp as *const () as u64, 0);
         IDT[14] = IdtEntry::new(isr_pf as *const () as u64, 0);
+        IDT[17] = IdtEntry::new(isr_ac as *const () as u64, 0);
+        IDT[18] = IdtEntry::new(isr_mc as *const () as u64, 0);
         IDT[32] = IdtEntry::new(isr_irq0 as *const () as u64, 0);
         IDT[33] = IdtEntry::new(isr_irq1 as *const () as u64, 0);
+        IDT[43] = IdtEntry::new(isr_irq11 as *const () as u64, 0);
+        IDT[46] = IdtEntry::new(isr_irq14 as *const () as u64, 0);
+        IDT[255] = IdtEntry::new(isr_spurious as *const () as u64, 0);
 
         let pointer = DescriptorTablePointer {
             limit: (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16,
@@ -203,7 +211,9 @@ fn init_idt() {
         );
     }
 
-    println!("idt: loaded (#DE, #UD, #DF[IST1], #GP, #PF)");
+    println!(
+        "idt: loaded (#DE, #NMI, #BP, #UD, #DF[IST1], #NP, #SS, #GP, #PF, #AC, #MC, IRQ0/1/11/14, 0xFF)"
+    );
 }
 
 #[unsafe(naked)]
@@ -234,6 +244,112 @@ unsafe extern "C" fn isr_gp() {
 #[unsafe(naked)]
 unsafe extern "C" fn isr_pf() {
     naked_asm!("push 14", "jmp {common}", common = sym exception_common);
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_bp() {
+    naked_asm!("push 0", "push 3", "jmp {common}", common = sym exception_common);
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_np() {
+    naked_asm!("push 11", "jmp {common}", common = sym exception_common);
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_ss() {
+    naked_asm!("push 12", "jmp {common}", common = sym exception_common);
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_ac() {
+    naked_asm!("push 17", "jmp {common}", common = sym exception_common);
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_mc() {
+    naked_asm!("push 0", "push 18", "jmp {common}", common = sym exception_common);
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_spurious() {
+    naked_asm!("iretq");
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_irq11() {
+    naked_asm!(
+        "push rax",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "call {handler}",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rax",
+        "iretq",
+        handler = sym irq11_handler,
+    );
+}
+
+extern "C" fn irq11_handler() {
+    if crate::apic::is_enabled() {
+        crate::apic::eoi();
+    } else {
+        unsafe {
+            outb(0xA0, 0x20);
+            outb(0x20, 0x20);
+        }
+    }
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_irq14() {
+    naked_asm!(
+        "push rax",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "call {handler}",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rax",
+        "iretq",
+        handler = sym irq14_handler,
+    );
+}
+
+extern "C" fn irq14_handler() {
+    if crate::apic::is_enabled() {
+        crate::apic::eoi();
+    } else {
+        unsafe {
+            outb(0xA0, 0x20);
+            outb(0x20, 0x20);
+        }
+    }
 }
 
 #[unsafe(naked)]
@@ -395,10 +511,15 @@ extern "C" fn exception_handler(frame: &ExceptionFrame) -> ! {
     let name = match frame.vector {
         0 => "#DE Divide Error",
         2 => "NMI Non-Maskable Interrupt",
+        3 => "#BP Breakpoint",
         6 => "#UD Invalid Opcode",
         8 => "#DF Double Fault",
+        11 => "#NP Segment Not Present",
+        12 => "#SS Stack-Segment Fault",
         13 => "#GP General Protection Fault",
         14 => "#PF Page Fault",
+        17 => "#AC Alignment Check",
+        18 => "#MC Machine Check",
         _ => "Unknown Exception",
     };
 
