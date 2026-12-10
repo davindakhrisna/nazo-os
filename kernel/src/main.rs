@@ -15,6 +15,7 @@ mod console;
 mod cpu;
 mod disk;
 mod elf;
+mod fs;
 mod heap;
 mod keyboard;
 mod mem;
@@ -39,6 +40,7 @@ pub unsafe extern "C" fn _start() -> ! {
 
     boot::print_summary();
     mem::init();
+    fs::init();
     heap::init();
     apic::init();
     keyboard::init();
