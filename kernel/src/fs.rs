@@ -37,6 +37,7 @@ pub fn read(path: &str, offset: usize, buf: &mut [u8]) -> Option<usize> {
 }
 
 fn matches(stored: &str, wanted: &str) -> bool {
+    let wanted = wanted.strip_prefix("/bin").unwrap_or(wanted);
     if stored == wanted {
         return true;
     }
