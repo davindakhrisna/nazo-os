@@ -225,7 +225,7 @@ smoke() {
 	echo "==> boot 1 smoke test (timeout ${limit}s, log: $log)"
 	local rc=0 status=0
 	rc=0
-	run_boot "$log" || rc=$??
+	run_boot "$log" || rc=$?
 	if [[ "$rc" -ne 33 && "$rc" -ne 0 ]]; then
 		echo "error: QEMU boot 1 keluar dengan status $rc, seharusnya 33 atau 0 (ACPI shutdown)" >&2
 		status=1
@@ -249,7 +249,7 @@ smoke() {
 
 	echo "==> boot 2 smoke test (timeout ${limit}s, log: $log2)"
 	rc=0
-	run_boot "$log2" || rc=$??
+	run_boot "$log2" || rc=$?
 	if [[ "$rc" -ne 33 && "$rc" -ne 0 ]]; then
 		echo "error: QEMU boot 2 keluar dengan status $rc" >&2
 		status=1
