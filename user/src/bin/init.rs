@@ -71,6 +71,15 @@ fn main() {
         user::syscall3(user::SYS_WRITE, 1, 0xdead_0000, 8)
     );
 
+    let mut stdin = [0u8; 8];
+    match user::read(0, &mut stdin) {
+        Ok(read) => {
+            let text = core::str::from_utf8(&stdin[..read as usize]).unwrap_or("?");
+            user::println!("init: stdin {} byte {:?}", read, text);
+        }
+        Err(err) => user::println!("init: stdin gagal: {:?}", err),
+    }
+
     let mut probe = [0u8; 1];
     user::println!("init: read(99) -> {:?}", user::read(99, &mut probe));
 

@@ -1,8 +1,8 @@
 use core::arch::asm;
 
 use shared::{
-    Errno, FD_STDERR, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETPID, SYS_OPEN,
-    SYS_PIPE, SYS_READ, SYS_WAIT, SYS_WRITE,
+    Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETPID,
+    SYS_OPEN, SYS_PIPE, SYS_READ, SYS_WAIT, SYS_WRITE,
 };
 
 use crate::console;
@@ -199,6 +199,9 @@ fn sys_read(fd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
         return errno(Errno::InvalidArgument);
     }
     let buffer = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) };
+    if fd == FD_STDIN {
+        return crate::keyboard::read_stdin(buffer) as u64;
+    }
     match crate::task::fd_read(fd, buffer) {
         Ok(read) => read as u64,
         Err(err) => errno(err),
