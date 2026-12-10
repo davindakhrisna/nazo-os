@@ -16,7 +16,7 @@ fn main() -> u64 {
             0
         }
         Err(err) => {
-            user::eprintln!("calc error: {:?}", err);
+            user::eprint!("calc error: {:?}\n", err);
             1
         }
     }
