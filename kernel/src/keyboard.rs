@@ -16,6 +16,13 @@ pub enum KeyCode {
     ArrowDown,
     ArrowLeft,
     ArrowRight,
+    Insert,
+    Delete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    RightCtrl,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,10 +106,17 @@ pub fn on_irq1() {
     if kb.extended {
         kb.extended = false;
         let code = match make {
+            0x1D => Some(KeyCode::RightCtrl),
+            0x47 => Some(KeyCode::Home),
             0x48 => Some(KeyCode::ArrowUp),
-            0x50 => Some(KeyCode::ArrowDown),
+            0x49 => Some(KeyCode::PageUp),
             0x4B => Some(KeyCode::ArrowLeft),
             0x4D => Some(KeyCode::ArrowRight),
+            0x4F => Some(KeyCode::End),
+            0x50 => Some(KeyCode::ArrowDown),
+            0x51 => Some(KeyCode::PageDown),
+            0x52 => Some(KeyCode::Insert),
+            0x53 => Some(KeyCode::Delete),
             _ => None,
         };
         if let Some(code) = code {
