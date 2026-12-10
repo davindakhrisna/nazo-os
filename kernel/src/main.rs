@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+mod acpi;
 mod apic;
 mod boot;
 mod console;
@@ -39,6 +40,7 @@ pub(crate) unsafe extern "C" fn _start() -> ! {
     heap::init();
     fb::status("heap");
     apic::init();
+    acpi::init();
     keyboard::init();
     disk::init();
     net::init();
