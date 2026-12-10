@@ -23,10 +23,18 @@ if ($Release -eq "1") {
     $OutDir = "release"
 }
 
+$BinariesJson = Join-Path $Root "target/binaries-$OutDir.json"
+
 function Build-Project {
     Write-Host "==> building kernel and user programs ($OutDir)"
-    cargo build -p kernel -p user --target $Target @CargoFlags
+    cargo build -p kernel -p user --target $Target @CargoFlags --message-format=json | Out-File -FilePath $BinariesJson -Encoding utf8
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+}
+
+function Get-Binaries {
+    Get-Content $BinariesJson | ForEach-Object {
+        try { $_ | ConvertFrom-Json } catch { $null }
+    } | Where-Object { $_ -and $_.executable } | ForEach-Object { $_.executable }
 }
 
 function Find-Limine {
@@ -85,10 +93,20 @@ function New-Image {
     if (Test-Path esp) { Remove-Item -Recurse -Force esp }
     New-Item -ItemType Directory -Force -Path "esp/EFI/BOOT", "esp/boot/nazo" | Out-Null
     Copy-Item (Join-Path $limine "BOOTX64.EFI") "esp/EFI/BOOT/BOOTX64.EFI"
-    Copy-Item "boot/limine.conf" "esp/limine.conf"
-    Copy-Item "target/$Target/$OutDir/kernel" "esp/boot/nazo/kernel"
-    Copy-Item "target/$Target/$OutDir/init" "esp/boot/nazo/init"
-    Copy-Item "target/$Target/$OutDir/sh" "esp/boot/nazo/sh"
+
+    $modules = @()
+    foreach ($bin in Get-Binaries) {
+        $name = Split-Path -Leaf $bin
+        Copy-Item $bin "esp/boot/nazo/$name"
+        $modules += $name
+    }
+    if ($modules.Count -eq 0) { throw "tidak ada binary hasil build untuk image" }
+
+    $lines = Get-Content "boot/limine.conf" | Where-Object { $_ -notmatch "^# modules$" }
+    $moduleLines = $modules | Where-Object { $_ -ne "kernel" } | ForEach-Object {
+        "    module_path: boot():/boot/nazo/$_"
+    }
+    Set-Content -Path "esp/limine.conf" -Value ($lines + $moduleLines)
 
     # Driver FAT QEMU harus bisa menyentuh file.
     Get-ChildItem -Path esp -Recurse -Force -File | ForEach-Object { $_.IsReadOnly = $false }

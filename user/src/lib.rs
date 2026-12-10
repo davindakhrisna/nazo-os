@@ -7,6 +7,8 @@
 
 #![no_std]
 
+pub mod help;
+
 use core::fmt::{self, Write};
 
 pub use shared::{
