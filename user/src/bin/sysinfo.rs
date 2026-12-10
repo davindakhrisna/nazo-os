@@ -1,49 +1,32 @@
+//! Aplikasi `sysinfo` - menampilkan ringkasan informasi sistem nyata dari syscall (`#103`).
+
 #![no_std]
 #![no_main]
 
-use user::println;
+use user::{getpid, println, time};
 
 user::entry!(main);
 
-#[derive(Debug, Clone, Copy)]
 pub struct SysInfo {
     pub os_name: &'static str,
     pub arch: &'static str,
-    pub uptime_secs: u64,
-    pub total_mem_kb: u64,
-    pub used_mem_kb: u64,
+    pub pid: u64,
+    pub uptime_ticks: u64,
 }
 
-pub trait SysInfoProvider {
-    fn fetch(&self) -> SysInfo;
-}
-
-struct StubProvider;
-
-impl SysInfoProvider for StubProvider {
-    fn fetch(&self) -> SysInfo {
-        SysInfo {
-            os_name: "nazo-os",
-            arch: "x86_64",
-            uptime_secs: 0,
-            total_mem_kb: 0,
-            used_mem_kb: 0,
-        }
+fn fetch_sysinfo() -> SysInfo {
+    SysInfo {
+        os_name: "nazo-os",
+        arch: "x86_64",
+        pid: getpid().unwrap_or(0),
+        uptime_ticks: time().unwrap_or(0),
     }
 }
 
-pub fn print_sysinfo(info: &SysInfo) {
-    println!("OS      : {} ({})", info.os_name, info.arch);
-    println!("Uptime  : {}s", info.uptime_secs);
-    println!(
-        "Memory  : {} KB / {} KB",
-        info.used_mem_kb, info.total_mem_kb
-    );
-}
-
 fn main() -> u64 {
-    let provider = StubProvider;
-    let info = provider.fetch();
-    print_sysinfo(&info);
+    let info = fetch_sysinfo();
+    println!("OS      : {} ({})", info.os_name, info.arch);
+    println!("PID     : {}", info.pid);
+    println!("Uptime  : {} ticks", info.uptime_ticks);
     0
 }

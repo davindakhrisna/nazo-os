@@ -1,39 +1,39 @@
+//! Aplikasi `cat` - menampilkan isi file ke stdout menggunakan `user::io::File` (`#103`).
+
 #![no_std]
 #![no_main]
 
+use user::io::File;
 use user::{FD_STDOUT, eprint, write};
 
 user::entry!(main);
 
-pub trait ByteSource {
-    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize, &'static str>;
-}
-
-pub fn stream_to_stdout<S: ByteSource>(source: &mut S) -> u64 {
+fn cat_file(path: &str) -> u64 {
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(err) => {
+            eprint!("cat: gagal membuka '{}': {:?}\n", path, err);
+            return 1;
+        }
+    };
     let mut buf = [0u8; 512];
     loop {
-        match source.read_chunk(&mut buf) {
-            Ok(0) => return 0,
+        match file.read(&mut buf) {
+            Ok(0) => break,
             Ok(n) => {
                 let _ = write(FD_STDOUT, &buf[..n]);
             }
-            Err(msg) => {
-                eprint!("cat: {}\n", msg);
+            Err(err) => {
+                eprint!("cat: gagal membaca '{}': {:?}\n", path, err);
+                let _ = file.close();
                 return 1;
             }
         }
     }
-}
-
-struct StubSource;
-
-impl ByteSource for StubSource {
-    fn read_chunk(&mut self, _buf: &mut [u8]) -> Result<usize, &'static str> {
-        Err("open/read belum tersedia (menunggu #28 dan #31)")
-    }
+    let _ = file.close();
+    0
 }
 
 fn main() -> u64 {
-    let mut src = StubSource;
-    stream_to_stdout(&mut src)
+    cat_file("/boot/limine.conf")
 }
