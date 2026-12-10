@@ -249,7 +249,7 @@ fn sys_read(fd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
     }
     let buffer = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) };
     if fd == FD_STDIN {
-        return crate::keyboard::read_stdin(buffer) as u64;
+        return crate::keyboard::read_stdin_blocking(buffer) as u64;
     }
     match crate::task::fd_read(fd, buffer) {
         Ok(read) => read as u64,
