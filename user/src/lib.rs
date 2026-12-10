@@ -15,7 +15,7 @@ use core::fmt::{self, Write};
 
 pub use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETPID,
-    SYS_OPEN, SYS_PIPE, SYS_READ, SYS_WAIT, SYS_WRITE, SysResult,
+    SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SPAWN, SYS_WAIT, SYS_WRITE, SysResult,
 };
 
 fn decode(raw: u64) -> SysResult {
@@ -189,6 +189,10 @@ pub fn getpid() -> SysResult {
 
 pub fn pipe(fds: &mut [u64; 2]) -> SysResult {
     syscall1(SYS_PIPE, fds.as_mut_ptr() as u64)
+}
+
+pub fn spawn(path: &str) -> SysResult {
+    syscall2(SYS_SPAWN, path.as_ptr() as u64, path.len() as u64)
 }
 
 pub fn exit(code: u64) -> ! {

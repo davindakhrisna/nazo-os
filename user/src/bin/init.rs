@@ -69,6 +69,14 @@ fn main() {
     let mut probe = [0u8; 1];
     user::println!("init: read(99) -> {:?}", user::read(99, &mut probe));
 
+    match user::spawn("/help") {
+        Ok(pid) => {
+            let code = user::wait(pid).unwrap_or(u64::MAX);
+            user::println!("init: spawn /help pid {} selesai kode {}", pid, code);
+        }
+        Err(err) => user::println!("init: spawn gagal: {:?}", err),
+    }
+
     user::println!("init: menjalankan {}", SHELL_PATH);
     if let Err(err) = user::exec(SHELL_PATH) {
         user::eprint!("init: gagal menjalankan {}: {:?}\n", SHELL_PATH, err);

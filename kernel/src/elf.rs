@@ -269,6 +269,29 @@ fn read_u32(space: &AddressSpace, virt: u64) -> u32 {
     unsafe { ptr::read_unaligned(mem::phys_to_virt(phys) as *const u32) }
 }
 
+pub fn spawn(path: &str) -> Result<usize, shared::Errno> {
+    let Some(data) = crate::fs::find(path) else {
+        return Err(shared::Errno::NotFound);
+    };
+    let Some(mut space) = AddressSpace::new_user() else {
+        return Err(shared::Errno::OutOfMemory);
+    };
+    let image = match load(data, &mut space) {
+        Ok(image) => image,
+        Err(_) => {
+            space.destroy();
+            return Err(shared::Errno::InvalidArgument);
+        }
+    };
+    let pml4 = space.pml4_phys;
+    let Some(id) = crate::task::spawn_user(image.entry, image.stack_top, pml4) else {
+        space.destroy();
+        return Err(shared::Errno::OutOfMemory);
+    };
+    println!("elf: spawn {} -> PID {}", path, id);
+    Ok(id)
+}
+
 pub fn init() {
     let base_free = crate::mem::frame_stats().free;
     let Some(data) = crate::fs::find(PATH_INIT) else {
