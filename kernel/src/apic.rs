@@ -17,6 +17,9 @@ const LAPIC_TIMER_INITCNT: u32 = 0x380;
 const LAPIC_TIMER_DIV: u32 = 0x3E0;
 
 const X2APIC_MSR_BASE: u32 = 0x800;
+const LAPIC_MMIO_VIRT: u64 = 0xFFFF_FF00_0000_0000;
+const IOAPIC_MMIO_BASE_VIRT: u64 = 0xFFFF_FF00_0000_1000;
+const MAX_IOAPICS: usize = 4;
 
 static APIC_ENABLED: AtomicBool = AtomicBool::new(false);
 static X2APIC_MODE: AtomicBool = AtomicBool::new(false);
@@ -70,6 +73,23 @@ struct MadtIoApic {
     gsi_base: u32,
 }
 
+#[repr(C, packed)]
+struct MadtIso {
+    header: MadtEntryHeader,
+    bus: u8,
+    source: u8,
+    gsi: u32,
+    flags: u16,
+}
+
+#[derive(Clone, Copy)]
+struct IoApicInfo {
+    phys: u64,
+    virt: u64,
+    gsi_base: u32,
+    gsi_count: u32,
+}
+
 unsafe fn rdmsr(msr: u32) -> u64 {
     let (low, high): (u32, u32);
     unsafe {
@@ -119,6 +139,13 @@ unsafe fn lapic_write(reg: u32, val: u32) {
     }
 }
 
+unsafe fn ioapic_read(base_virt: u64, reg: u32) -> u32 {
+    unsafe {
+        write_volatile(base_virt as *mut u32, reg);
+        read_volatile((base_virt + 0x10) as *const u32)
+    }
+}
+
 unsafe fn ioapic_write(base_virt: u64, reg: u32, val: u32) {
     unsafe {
         write_volatile(base_virt as *mut u32, reg);
@@ -126,18 +153,25 @@ unsafe fn ioapic_write(base_virt: u64, reg: u32, val: u32) {
     }
 }
 
-unsafe fn ioapic_redirect(base_virt: u64, irq: u8, vector: u8, lapic_id: u8) {
-    let reg_low = 0x10 + (irq as u32) * 2;
+unsafe fn ioapic_redirect(base_virt: u64, pin: u8, vector: u8, lapic_id: u8, iso_flags: u16) {
+    let reg_low = 0x10 + (pin as u32) * 2;
     let reg_high = reg_low + 1;
+    let mut low = vector as u32;
+    if (iso_flags & 0x03) == 0x03 {
+        low |= 1 << 13; // Active low
+    }
+    if ((iso_flags >> 2) & 0x03) == 0x03 {
+        low |= 1 << 15; // Level triggered
+    }
     unsafe {
         ioapic_write(base_virt, reg_high, (lapic_id as u32) << 24);
-        ioapic_write(base_virt, reg_low, vector as u32);
+        ioapic_write(base_virt, reg_low, low);
     }
 }
 
 fn find_madt() -> Option<u64> {
     let rsdp_addr = boot::rsdp()?;
-    let hhdm = boot::hhdm_offset().unwrap_or(0);
+    let hhdm = boot::hhdm_offset()?;
     let rsdp_ptr = if rsdp_addr >= hhdm {
         rsdp_addr as *const Rsdp
     } else {
@@ -153,6 +187,9 @@ fn find_madt() -> Option<u64> {
     } else {
         (rsdp.rsdt_address as u64, false)
     };
+    if sdt_phys == 0 {
+        return None;
+    }
 
     let sdt_virt = mem::phys_to_virt(sdt_phys);
     let header = unsafe { read_unaligned(sdt_virt as *const SdtHeader) };
@@ -168,6 +205,9 @@ fn find_madt() -> Option<u64> {
         } else {
             unsafe { read_unaligned(ptr as *const u32) as u64 }
         };
+        if table_phys == 0 {
+            continue;
+        }
         let table_hdr =
             unsafe { read_unaligned(mem::phys_to_virt(table_phys) as *const SdtHeader) };
         if &table_hdr.signature == b"APIC" {
@@ -175,6 +215,24 @@ fn find_madt() -> Option<u64> {
         }
     }
     None
+}
+
+fn redirect_isa_irq(
+    ioapics: &[Option<IoApicInfo>; MAX_IOAPICS],
+    gsi: u32,
+    vector: u8,
+    lapic_id: u8,
+    iso_flags: u16,
+) {
+    for info in ioapics.iter().flatten() {
+        if gsi >= info.gsi_base && gsi < info.gsi_base.saturating_add(info.gsi_count) {
+            let pin = (gsi - info.gsi_base) as u8;
+            unsafe {
+                ioapic_redirect(info.virt, pin, vector, lapic_id, iso_flags);
+            }
+            return;
+        }
+    }
 }
 
 pub fn init() {
@@ -185,52 +243,116 @@ pub fn init() {
 
     let madt_virt = mem::phys_to_virt(madt_phys);
     let madt = unsafe { read_unaligned(madt_virt as *const MadtHeader) };
+    let total_len = madt.sdt.length as usize;
+    if total_len < core::mem::size_of::<MadtHeader>() {
+        println!("apic: invalid MADT length, keeping PIC/PIT");
+        return;
+    }
     let lapic_phys = madt.local_apic_addr as u64;
 
-    let mut ioapic_phys: Option<u64> = None;
-    let mut offset = core::mem::size_of::<MadtHeader>();
-    let total_len = madt.sdt.length as usize;
+    let mut ioapic_raw: [Option<(u64, u32)>; MAX_IOAPICS] = [None; MAX_IOAPICS];
+    let mut ioapic_len = 0usize;
+    let mut irq1_route = (1u32, 0u16);
+    let mut irq14_route = (14u32, 0u16);
 
+    let mut offset = core::mem::size_of::<MadtHeader>();
     while offset + core::mem::size_of::<MadtEntryHeader>() <= total_len {
         let entry_ptr = unsafe { madt_virt.add(offset) };
         let entry_hdr = unsafe { read_unaligned(entry_ptr as *const MadtEntryHeader) };
-        if entry_hdr.length == 0 {
+        let entry_len = entry_hdr.length as usize;
+        if entry_len < core::mem::size_of::<MadtEntryHeader>() || offset + entry_len > total_len {
             break;
         }
-        if entry_hdr.entry_type == 1 && ioapic_phys.is_none() {
+        if entry_hdr.entry_type == 1
+            && entry_len >= core::mem::size_of::<MadtIoApic>()
+            && ioapic_len < MAX_IOAPICS
+        {
             let ioapic = unsafe { read_unaligned(entry_ptr as *const MadtIoApic) };
-            ioapic_phys = Some(ioapic.ioapic_addr as u64);
+            ioapic_raw[ioapic_len] = Some((ioapic.ioapic_addr as u64, ioapic.gsi_base));
+            ioapic_len += 1;
+        } else if entry_hdr.entry_type == 2 && entry_len >= core::mem::size_of::<MadtIso>() {
+            let iso = unsafe { read_unaligned(entry_ptr as *const MadtIso) };
+            if iso.bus == 0 {
+                if iso.source == 1 {
+                    irq1_route = (iso.gsi, iso.flags);
+                } else if iso.source == 14 {
+                    irq14_route = (iso.gsi, iso.flags);
+                }
+            }
         }
-        offset += entry_hdr.length as usize;
+        offset += entry_len;
     }
+
+    let use_x2apic = cpu_supports_x2apic();
+    let mut space = mem::AddressSpace::current();
+
+    if !use_x2apic {
+        let lapic_page = lapic_phys & !(mem::PAGE_SIZE - 1);
+        let lapic_off = lapic_phys & (mem::PAGE_SIZE - 1);
+        if let Err(err) = space.map_page(
+            LAPIC_MMIO_VIRT,
+            lapic_page,
+            mem::flags::PRESENT | mem::flags::WRITABLE | mem::flags::NO_CACHE,
+        ) {
+            println!("apic: failed to map LAPIC MMIO ({}), keeping PIC/PIT", err);
+            return;
+        }
+        unsafe {
+            LAPIC_VIRT = LAPIC_MMIO_VIRT + lapic_off;
+        }
+    }
+
+    let mut ioapics: [Option<IoApicInfo>; MAX_IOAPICS] = [None; MAX_IOAPICS];
+    for (idx, item) in ioapic_raw.iter().enumerate() {
+        let Some((io_phys, gsi_base)) = *item else {
+            continue;
+        };
+        let slot_virt = IOAPIC_MMIO_BASE_VIRT + (idx as u64) * mem::PAGE_SIZE;
+        let io_page = io_phys & !(mem::PAGE_SIZE - 1);
+        let io_off = io_phys & (mem::PAGE_SIZE - 1);
+        if let Err(err) = space.map_page(
+            slot_virt,
+            io_page,
+            mem::flags::PRESENT | mem::flags::WRITABLE | mem::flags::NO_CACHE,
+        ) {
+            println!("apic: failed to map IOAPIC {} MMIO ({})", idx, err);
+            continue;
+        }
+        let virt = slot_virt + io_off;
+        let ver = unsafe { ioapic_read(virt, 0x01) };
+        let gsi_count = ((ver >> 16) & 0xFF) + 1;
+        ioapics[idx] = Some(IoApicInfo {
+            phys: io_phys,
+            virt,
+            gsi_base,
+            gsi_count,
+        });
+    }
+
+    let rflags: u64;
+    unsafe {
+        asm!("pushfq; pop {}", out(reg) rflags, options(nomem, preserves_flags));
+        asm!("cli", options(nomem, nostack, preserves_flags));
+    }
+    let irq_was_enabled = (rflags & (1 << 9)) != 0;
+
+    X2APIC_MODE.store(use_x2apic, Ordering::Release);
 
     unsafe {
         outb(0x21, 0xFF);
         outb(0xA1, 0xFF);
-    }
 
-    let use_x2apic = cpu_supports_x2apic();
-    X2APIC_MODE.store(use_x2apic, Ordering::Relaxed);
-
-    unsafe {
-        LAPIC_VIRT = mem::phys_to_virt(lapic_phys) as u64;
-        if !use_x2apic {
-            let mut space = mem::AddressSpace::current();
-            let _ = space.map_page(
-                LAPIC_VIRT,
-                lapic_phys,
-                mem::flags::PRESENT | mem::flags::WRITABLE | mem::flags::NO_CACHE,
-            );
-        }
         let mut apic_base = rdmsr(IA32_APIC_BASE_MSR);
-        apic_base |= APIC_BASE_ENABLE;
-        if use_x2apic {
-            apic_base |= APIC_BASE_X2APIC;
+        if (apic_base & APIC_BASE_ENABLE) == 0 {
+            apic_base |= APIC_BASE_ENABLE;
+            wrmsr(IA32_APIC_BASE_MSR, apic_base);
         }
-        wrmsr(IA32_APIC_BASE_MSR, apic_base);
+        if use_x2apic && (apic_base & APIC_BASE_X2APIC) == 0 {
+            apic_base |= APIC_BASE_X2APIC;
+            wrmsr(IA32_APIC_BASE_MSR, apic_base);
+        }
 
         lapic_write(LAPIC_SVR, 0x100 | 0xFF);
-
         lapic_write(LAPIC_TIMER_DIV, 0x03);
         lapic_write(LAPIC_LVT_TIMER, 0x20000 | 48);
         lapic_write(LAPIC_TIMER_INITCNT, 100_000);
@@ -244,23 +366,22 @@ pub fn init() {
         }
     };
 
-    if let Some(io_phys) = ioapic_phys {
-        let io_virt = mem::phys_to_virt(io_phys) as u64;
-        let mut space = mem::AddressSpace::current();
-        let _ = space.map_page(
-            io_virt,
-            io_phys,
-            mem::flags::PRESENT | mem::flags::WRITABLE | mem::flags::NO_CACHE,
-        );
+    redirect_isa_irq(&ioapics, irq1_route.0, 33, lapic_id, irq1_route.1);
+    redirect_isa_irq(&ioapics, irq14_route.0, 46, lapic_id, irq14_route.1);
+
+    APIC_ENABLED.store(true, Ordering::Release);
+    if irq_was_enabled {
         unsafe {
-            ioapic_redirect(io_virt, 1, 33, lapic_id);
-            ioapic_redirect(io_virt, 14, 46, lapic_id);
+            asm!("sti", options(nomem, nostack, preserves_flags));
         }
+    }
+
+    if let Some(primary) = ioapics.iter().flatten().next() {
         println!(
             "apic: {} enabled (lapic_id={}, ioapic=0x{:x}, timer=100Hz)",
             if use_x2apic { "x2APIC" } else { "xAPIC" },
             lapic_id,
-            io_phys
+            primary.phys
         );
     } else {
         println!(
@@ -269,8 +390,6 @@ pub fn init() {
             lapic_id
         );
     }
-
-    APIC_ENABLED.store(true, Ordering::Release);
 }
 
 pub fn is_enabled() -> bool {
