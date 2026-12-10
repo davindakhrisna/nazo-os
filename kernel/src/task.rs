@@ -72,6 +72,7 @@ impl Task {
 }
 
 static mut TASKS: [Task; MAX_TASKS] = [Task::empty(); MAX_TASKS];
+static mut INIT_TASK: usize = usize::MAX;
 static mut USER_ENTRY: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut USER_STACK: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut STACKS: [[u8; STACK_SIZE]; MAX_TASKS] = [[0; STACK_SIZE]; MAX_TASKS];
@@ -250,6 +251,13 @@ pub fn exit_current(code: u64) -> ! {
         let id = CURRENT_TASK;
         TASKS[id].state = TaskState::Dead;
         TASKS[id].exit_code = code;
+        if INIT_TASK == id {
+            if code == 0 {
+                println!("init: PID 1 keluar bersih");
+            } else {
+                panic!("init: PID 1 keluar dengan kode {}", code);
+            }
+        }
         let tasks = core::ptr::addr_of_mut!(TASKS);
         for waiter in (*tasks).iter_mut() {
             if waiter.waiting_for == id && waiter.state == TaskState::Blocked {
@@ -264,6 +272,13 @@ pub fn exit_current(code: u64) -> ! {
 
 pub fn current_id() -> usize {
     unsafe { CURRENT_TASK }
+}
+
+/// Menandai task sebagai PID 1 (`init`).
+pub fn mark_init(id: usize) {
+    unsafe {
+        INIT_TASK = id;
+    }
 }
 
 pub fn pml4_of(id: usize) -> u64 {

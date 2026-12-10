@@ -3,21 +3,15 @@
 
 user::entry!(main);
 
+const SHELL_PATH: &str = "/sh";
+
 fn main() {
-    user::println!("hello from init");
+    let pid = user::getpid().unwrap_or(0);
+    user::println!("init: mulai sebagai PID {}", pid);
+    user::println!("init: menjalankan {}", SHELL_PATH);
 
-    match user::getpid() {
-        Ok(pid) => user::println!("init berjalan sebagai pid {}", pid),
-        Err(err) => user::println!("getpid gagal: {:?}", err),
-    }
-
-    match user::wait(99) {
-        Ok(code) => user::println!("wait(99) kode {}", code),
-        Err(err) => user::println!("wait(99) gagal: {:?}", err),
-    }
-
-    user::println!("init memanggil exec /sh");
-    if let Err(err) = user::exec("/sh") {
-        user::println!("exec gagal: {:?}", err);
+    if let Err(err) = user::exec(SHELL_PATH) {
+        user::eprint!("init: gagal menjalankan {}: {:?}\n", SHELL_PATH, err);
+        user::exit(1);
     }
 }
