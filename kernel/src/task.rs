@@ -15,7 +15,7 @@ pub enum TaskState {
     Ready,
     Running,
     Blocked,
-    Dead,
+    Zombie,
 }
 
 #[repr(C)]
@@ -100,6 +100,7 @@ struct Task {
     pml4: u64,
     exit_code: u64,
     waiting_for: usize,
+    parent: usize,
     fds: [Fd; MAX_FDS],
     brk: u64,
 }
@@ -114,6 +115,7 @@ impl Task {
             pml4: 0,
             exit_code: 0,
             waiting_for: 0,
+            parent: 0,
             fds: [Fd::empty(); MAX_FDS],
             brk: 0,
         }
@@ -174,7 +176,8 @@ fn user_trampoline() {
 }
 
 pub fn spawn_user(entry: u64, stack: u64, pml4: u64) -> Option<usize> {
-    let id = spawn_in(user_trampoline, pml4)?;
+    let parent = unsafe { CURRENT_TASK };
+    let id = spawn_in(user_trampoline, pml4, parent)?;
     unsafe {
         USER_ENTRY[id] = entry;
         USER_STACK[id] = stack;
@@ -211,13 +214,13 @@ pub fn init() {
 
 #[allow(dead_code)]
 pub fn spawn(entry: fn()) -> Option<usize> {
-    spawn_in(entry, mem::AddressSpace::current().pml4_phys)
+    spawn_in(entry, mem::AddressSpace::current().pml4_phys, 0)
 }
 
-fn spawn_in(entry: fn(), pml4: u64) -> Option<usize> {
+fn spawn_in(entry: fn(), pml4: u64, parent: usize) -> Option<usize> {
     unsafe {
         for id in 1..MAX_TASKS {
-            if matches!(TASKS[id].state, TaskState::Unused | TaskState::Dead) {
+            if matches!(TASKS[id].state, TaskState::Unused) {
                 let stack_top = core::ptr::addr_of!(STACKS[id]) as u64 + STACK_SIZE as u64;
 
                 let rsp = (stack_top - 8) as *mut u64;
@@ -234,6 +237,7 @@ fn spawn_in(entry: fn(), pml4: u64) -> Option<usize> {
                     pml4,
                     exit_code: 0,
                     waiting_for: 0,
+                    parent,
                     fds: [Fd::empty(); MAX_FDS],
                     brk: 0,
                 };
@@ -307,7 +311,7 @@ pub fn yield_now() {
 }
 
 pub fn is_finished(id: usize) -> bool {
-    id < MAX_TASKS && unsafe { matches!(TASKS[id].state, TaskState::Dead | TaskState::Unused) }
+    id < MAX_TASKS && unsafe { matches!(TASKS[id].state, TaskState::Zombie | TaskState::Unused) }
 }
 
 pub fn on_timer_tick() {
@@ -336,7 +340,7 @@ pub fn exit_current(code: u64) -> ! {
         if pml4 != 0 && KERNEL_PML4 != 0 && pml4 != KERNEL_PML4 {
             PENDING_FREE = pml4;
         }
-        TASKS[id].state = TaskState::Dead;
+        TASKS[id].state = TaskState::Zombie;
         TASKS[id].exit_code = code;
         if INIT_TASK == id {
             if code == 0 {
@@ -430,6 +434,55 @@ pub fn fd_alloc(kind: FdKind) -> Option<u64> {
     None
 }
 
+pub fn fd_dup(fd: u64) -> Result<u64, Errno> {
+    let index = fd as usize;
+    if !(3..MAX_FDS).contains(&index) {
+        return Err(Errno::BadFileDescriptor);
+    }
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        let fds = &mut (*tasks)[CURRENT_TASK].fds;
+        if !fds[index].used {
+            return Err(Errno::BadFileDescriptor);
+        }
+        let kind = fds[index].kind;
+        for (slot, entry) in fds.iter_mut().enumerate().skip(3) {
+            if !entry.used {
+                *entry = Fd { kind, used: true };
+                return Ok(slot as u64);
+            }
+        }
+    }
+    Err(Errno::OutOfMemory)
+}
+
+pub fn fd_seek(fd: u64, offset: u64) -> Result<u64, Errno> {
+    let index = fd as usize;
+    if !(3..MAX_FDS).contains(&index) {
+        return Err(Errno::BadFileDescriptor);
+    }
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        let entry = &mut (*tasks)[CURRENT_TASK].fds[index];
+        if !entry.used {
+            return Err(Errno::BadFileDescriptor);
+        }
+        match entry.kind {
+            FdKind::File { data, .. } => {
+                if offset > data.len() as u64 {
+                    return Err(Errno::InvalidArgument);
+                }
+                entry.kind = FdKind::File {
+                    data,
+                    offset: offset as usize,
+                };
+                Ok(offset)
+            }
+            _ => Err(Errno::BadFileDescriptor),
+        }
+    }
+}
+
 pub fn fd_write(fd: u64, data: &[u8]) -> Result<usize, Errno> {
     let index = fd as usize;
     if !(3..MAX_FDS).contains(&index) {
@@ -489,9 +542,16 @@ pub fn wait_for(pid: usize) -> Option<u64> {
         return None;
     }
     unsafe {
+        if TASKS[pid].parent != CURRENT_TASK {
+            return None;
+        }
         match TASKS[pid].state {
             TaskState::Unused => return None,
-            TaskState::Dead => return Some(TASKS[pid].exit_code),
+            TaskState::Zombie => {
+                let code = TASKS[pid].exit_code;
+                TASKS[pid] = Task::empty();
+                return Some(code);
+            }
             _ => {}
         }
         let me = CURRENT_TASK;
@@ -553,7 +613,7 @@ fn test_address_space() {
     }
 
     let pml4 = space.pml4_phys;
-    let Some(id) = spawn_in(user_space_probe, pml4) else {
+    let Some(id) = spawn_in(user_space_probe, pml4, 0) else {
         space.destroy();
         return;
     };

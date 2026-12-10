@@ -5,7 +5,7 @@ use crate::mem::{self, PAGE_SIZE, SpinLock, phys_to_virt};
 use crate::println;
 
 const HEAP_ALIGN: usize = 16;
-const HEAP_MAX_BYTES: usize = 4 * 1024 * 1024;
+const HEAP_MAX_BYTES: usize = 32 * 1024 * 1024;
 const HEADER: usize = core::mem::size_of::<FreeBlock>();
 const MIN_BLOCK: usize = HEADER + HEAP_ALIGN;
 
@@ -67,20 +67,23 @@ impl Heap {
         }
     }
 
-    fn grow(&mut self) -> bool {
-        if self.total >= HEAP_MAX_BYTES {
+    fn grow(&mut self, need: usize) -> bool {
+        let bytes = ((need + HEADER + PAGE_SIZE as usize - 1) & !(PAGE_SIZE as usize - 1))
+            .max(PAGE_SIZE as usize);
+        if self.total + bytes > HEAP_MAX_BYTES {
             return false;
         }
 
-        let Some(phys) = mem::alloc_frame() else {
+        let pages = bytes / PAGE_SIZE as usize;
+        let Some(phys) = mem::alloc_frames(pages) else {
             return false;
         };
 
         let addr = phys_to_virt(phys) as usize;
-        self.total += PAGE_SIZE as usize;
-        self.free += PAGE_SIZE as usize;
+        self.total += bytes;
+        self.free += bytes;
         self.chunks += 1;
-        self.insert(addr, PAGE_SIZE as usize);
+        self.insert(addr, bytes);
         true
     }
 
@@ -184,7 +187,7 @@ unsafe impl GlobalAlloc for KernelAllocator {
             if let Some(addr) = heap.alloc(layout.size()) {
                 return addr;
             }
-            if !heap.grow() {
+            if !heap.grow(layout.size()) {
                 return ptr::null_mut();
             }
         }
@@ -217,6 +220,15 @@ pub fn init() {
     let mut big: Vec<u8> = Vec::new();
     big.resize(PAGE_SIZE as usize * 3, 0x5a);
 
+    let huge_len = 8 * 1024 * 1024;
+    let mut huge: Vec<u8> = Vec::new();
+    huge.resize(huge_len, 0x3c);
+    let huge_ok = huge.len() == huge_len && huge[0] == 0x3c && huge[huge_len - 1] == 0x3c;
+    println!(
+        "heap: uji 8 MiB kontigu {}",
+        if huge_ok { "ok" } else { "GAGAL" }
+    );
+
     let sum: u64 = numbers.iter().sum();
     let (total, free, chunks) = HEAP.lock().stats();
     println!(
@@ -238,6 +250,7 @@ pub fn init() {
     drop(boxed);
     drop(text);
     drop(big);
+    drop(huge);
 
     let (_, free, _) = HEAP.lock().stats();
     println!("heap: setelah dilepas, {} KiB bebas", free / 1024);

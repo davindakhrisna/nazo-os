@@ -33,15 +33,22 @@ pub(crate) unsafe extern "C" fn _start() -> ! {
 
     boot::print_summary();
     mem::init();
+    fb::status("memori");
     fs::init();
+    fb::status("filesystem");
     heap::init();
+    fb::status("heap");
     apic::init();
     keyboard::init();
     disk::init();
     net::init();
+    fb::status("driver");
     task::init();
+    fb::status("scheduler");
     syscall::init();
+    fb::status("syscall");
     elf::init();
+    fb::status("user space");
 
     println!("----------------------------------------");
     println!("nazo-os: boot complete, halting");

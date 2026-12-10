@@ -379,6 +379,7 @@ unsafe extern "C" fn isr_irq14() {
 }
 
 extern "C" fn irq14_handler() {
+    crate::disk::on_irq14();
     if crate::apic::is_enabled() {
         crate::apic::eoi();
     } else {

@@ -1,5 +1,9 @@
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::boot;
 use crate::font;
+
+static QUIET: AtomicBool = AtomicBool::new(true);
 
 #[derive(Clone, Copy)]
 struct Console {
@@ -9,6 +13,8 @@ struct Console {
     pitch: u64,
     x: u64,
     y: u64,
+    escape: u8,
+    param: u32,
 }
 
 static mut CONSOLE: Option<Console> = None;
@@ -29,7 +35,57 @@ impl Console {
         self.y = 0;
     }
 
+    fn erase_line(&mut self) {
+        let rows = self.height.min(self.y + font::HEIGHT as u64);
+        for row in self.y..rows {
+            for column in self.x..self.width {
+                self.pixel(column, row, 0);
+            }
+        }
+    }
+
     fn put_char(&mut self, byte: u8) {
+        match self.escape {
+            0 => {
+                if byte == 0x1b {
+                    self.escape = 1;
+                    return;
+                }
+            }
+            1 => {
+                if byte == b'[' {
+                    self.escape = 2;
+                    self.param = 0;
+                } else {
+                    self.escape = 0;
+                }
+                return;
+            }
+            _ => {
+                match byte {
+                    b'0'..=b'9' => {
+                        self.param = self.param.saturating_mul(10);
+                        self.param = self.param.saturating_add((byte - b'0') as u32);
+                        return;
+                    }
+                    b';' => return,
+                    b'J' => {
+                        if self.param == 2 {
+                            self.clear();
+                        }
+                    }
+                    b'H' | b'f' => {
+                        self.x = 0;
+                        self.y = 0;
+                    }
+                    b'K' => self.erase_line(),
+                    _ => {}
+                }
+                self.escape = 0;
+                return;
+            }
+        }
+
         match byte {
             b'\n' => {
                 self.x = 0;
@@ -117,33 +173,94 @@ pub fn init() {
         pitch: info.pitch,
         x: 0,
         y: 0,
+        escape: 0,
+        param: 0,
     };
     unsafe {
         *core::ptr::addr_of_mut!(CONSOLE) = Some(fresh);
     }
 
+    let debug = crate::boot::cmdline()
+        .split_whitespace()
+        .any(|arg| arg == "nazo.debug");
+    QUIET.store(!debug, Ordering::Relaxed);
+
     let Some(screen) = console() else {
         return;
     };
     screen.clear();
-    for byte in b"nazo-os framebuffer console" {
+    for byte in b"probe ansi" {
         screen.put_char(*byte);
     }
-    let pixels = screen.count_pixels();
+    let probe = screen.count_pixels();
+    for byte in b"\x1b[2J" {
+        screen.put_char(*byte);
+    }
+    let cleared = screen.count_pixels();
     screen.clear();
+    let title = "nazo-os";
+    screen.y = info.height / 3;
+    screen.x = info
+        .width
+        .saturating_sub(title.len() as u64 * font::WIDTH as u64)
+        / 2;
+    for byte in title.bytes() {
+        screen.put_char(byte);
+    }
+    screen.put_char(b'\n');
+    screen.put_char(b'\n');
 
+    let version = "v0.1.0";
+    screen.x = info
+        .width
+        .saturating_sub(version.len() as u64 * font::WIDTH as u64)
+        / 2;
+    for byte in version.bytes() {
+        screen.put_char(byte);
+    }
+    screen.put_char(b'\n');
+
+    let before = screen.count_pixels();
+    put_byte(b'#');
+    let after = screen.count_pixels();
+
+    crate::println!("fb: uji ANSI 2J {} -> {} piksel", probe, cleared);
     crate::println!(
-        "fb: konsol teks {}x{} ({}x{} karakter), uji {} piksel",
+        "fb: konsol {}x{} {}x{} karakter, splash {} piksel, mode {}",
         info.width,
         info.height,
         info.width / font::WIDTH as u64,
         info.height / font::HEIGHT as u64,
-        pixels
+        after,
+        if debug { "debug" } else { "senyap" }
+    );
+    crate::println!(
+        "fb: self-check kebocoran {} piksel",
+        after.saturating_sub(before)
     );
 }
 
-pub fn put_byte(byte: u8) {
+fn draw_byte(byte: u8) {
     if let Some(console) = console() {
         console.put_char(byte);
+    }
+}
+
+pub fn put_byte(byte: u8) {
+    if !QUIET.load(Ordering::Relaxed) {
+        draw_byte(byte);
+    }
+}
+
+pub fn status(text: &str) {
+    if let Some(screen) = console() {
+        screen.x = screen.width / 4;
+        screen.put_char(b'\n');
+        for byte in b"  [ok] " {
+            screen.put_char(*byte);
+        }
+        for byte in text.bytes() {
+            screen.put_char(byte);
+        }
     }
 }
