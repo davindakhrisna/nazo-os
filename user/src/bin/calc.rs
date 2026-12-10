@@ -1,19 +1,70 @@
+//! Aplikasi kalkulator ekspresi interaktif (`calc`).
+
 #![no_std]
 #![no_main]
 
-use user::calc;
+use user::{FD_STDIN, calc, eprint, print, println, read};
 
 user::entry!(main);
 
-fn main() -> u64 {
-    match calc::eval("3 + 4 * 2") {
-        Ok(val) => {
-            user::println!("3 + 4 * 2 = {}", val);
-            0
-        }
-        Err(err) => {
-            user::eprint!("calc error: {:?}\n", err);
-            1
+fn read_line(buf: &mut [u8]) -> Option<usize> {
+    let mut len = 0usize;
+    let mut byte = [0u8; 1];
+    loop {
+        match read(FD_STDIN, &mut byte) {
+            Ok(0) => {
+                if len == 0 {
+                    return None;
+                }
+                return Some(len);
+            }
+            Ok(_) => match byte[0] {
+                b'\n' | b'\r' => {
+                    println!();
+                    return Some(len);
+                }
+                0x08 | 0x7f => {
+                    if len > 0 {
+                        len -= 1;
+                        print!("\x08 \x08");
+                    }
+                }
+                b if len < buf.len() => {
+                    buf[len] = b;
+                    len += 1;
+                    print!("{}", b as char);
+                }
+                _ => {}
+            },
+            Err(_) => {
+                if len == 0 {
+                    return None;
+                }
+                return Some(len);
+            }
         }
     }
+}
+
+fn main() -> u64 {
+    println!("nazo-os calc (ketik 'exit' atau 'q' untuk keluar)");
+    let mut buf = [0u8; 256];
+    loop {
+        print!("calc> ");
+        let Some(n) = read_line(&mut buf) else {
+            break;
+        };
+        let line = core::str::from_utf8(&buf[..n]).unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "exit" || line == "q" {
+            break;
+        }
+        match calc::eval(line) {
+            Ok(val) => println!("= {}", val),
+            Err(err) => eprint!("calc error: {:?}\n", err),
+        }
+    }
+    0
 }
