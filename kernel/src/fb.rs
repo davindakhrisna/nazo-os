@@ -2,6 +2,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::boot;
 use crate::font;
+use crate::mem::SpinLock;
 
 static QUIET: AtomicBool = AtomicBool::new(true);
 
@@ -14,13 +15,17 @@ struct Console {
     x: u64,
     y: u64,
     escape: u8,
-    param: u32,
+    params: [u32; 4],
+    param_count: usize,
 }
 
-static mut CONSOLE: Option<Console> = None;
+static CONSOLE: SpinLock<Option<Console>> = SpinLock::new(None);
 
 impl Console {
     fn pixel(&self, x: u64, y: u64, color: u32) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
         unsafe {
             ((self.addr + y * self.pitch + x * 4) as *mut u32).write_volatile(color);
         }
@@ -36,7 +41,7 @@ impl Console {
     }
 
     fn erase_line(&mut self) {
-        let rows = self.height.min(self.y + font::HEIGHT as u64);
+        let rows = self.height.min(self.y.saturating_add(font::HEIGHT as u64));
         for row in self.y..rows {
             for column in self.x..self.width {
                 self.pixel(column, row, 0);
@@ -55,7 +60,8 @@ impl Console {
             1 => {
                 if byte == b'[' {
                     self.escape = 2;
-                    self.param = 0;
+                    self.params = [0; 4];
+                    self.param_count = 0;
                 } else {
                     self.escape = 0;
                 }
@@ -64,19 +70,35 @@ impl Console {
             _ => {
                 match byte {
                     b'0'..=b'9' => {
-                        self.param = self.param.saturating_mul(10);
-                        self.param = self.param.saturating_add((byte - b'0') as u32);
+                        if self.param_count < self.params.len() {
+                            let slot = &mut self.params[self.param_count];
+                            *slot = slot.saturating_mul(10).saturating_add((byte - b'0') as u32);
+                        }
                         return;
                     }
-                    b';' => return,
+                    b';' => {
+                        if self.param_count + 1 < self.params.len() {
+                            self.param_count += 1;
+                        }
+                        return;
+                    }
+                    b'?' | b'=' | b'>' | b'<' => return,
                     b'J' => {
-                        if self.param == 2 {
+                        if self.params[0] == 2 {
                             self.clear();
                         }
                     }
                     b'H' | b'f' => {
-                        self.x = 0;
-                        self.y = 0;
+                        let row = self.params[0].max(1) - 1;
+                        let col = if self.param_count > 0 {
+                            self.params[1].max(1) - 1
+                        } else {
+                            0
+                        };
+                        let max_y = self.height.saturating_sub(font::HEIGHT as u64);
+                        let max_x = self.width.saturating_sub(font::WIDTH as u64);
+                        self.y = (row as u64 * font::HEIGHT as u64).min(max_y);
+                        self.x = (col as u64 * font::WIDTH as u64).min(max_x);
                     }
                     b'K' => self.erase_line(),
                     _ => {}
@@ -95,10 +117,9 @@ impl Console {
             0x08 => {
                 if self.x >= font::WIDTH as u64 {
                     self.x -= font::WIDTH as u64;
-                    let color = 0u32;
                     for row in 0..font::HEIGHT as u64 {
                         for col in 0..font::WIDTH as u64 {
-                            self.pixel(self.x + col, self.y + row, color);
+                            self.pixel(self.x + col, self.y + row, 0);
                         }
                     }
                 }
@@ -128,6 +149,9 @@ impl Console {
 
     fn scroll(&mut self) {
         let line = font::HEIGHT as u64;
+        if self.height <= line {
+            return;
+        }
         let keep = (self.pitch * (self.height - line)) as usize;
         let tail = (self.pitch * line) as usize;
         unsafe {
@@ -138,7 +162,7 @@ impl Console {
             );
             core::ptr::write_bytes((self.addr + keep as u64) as *mut u8, 0, tail);
         }
-        self.y -= line;
+        self.y = self.y.saturating_sub(line);
     }
 
     fn count_pixels(&self) -> u64 {
@@ -156,8 +180,10 @@ impl Console {
     }
 }
 
-fn console() -> Option<&'static mut Console> {
-    unsafe { (*core::ptr::addr_of_mut!(CONSOLE)).as_mut() }
+fn with_console<R>(action: impl FnOnce(&mut Console) -> R) -> Option<R> {
+    let mut guard = CONSOLE.lock();
+    let console = (*guard).as_mut()?;
+    Some(action(console))
 }
 
 pub fn init() {
@@ -166,63 +192,81 @@ pub fn init() {
         return;
     };
 
-    let fresh = Console {
-        addr: info.address,
-        width: info.width,
-        height: info.height,
-        pitch: info.pitch,
-        x: 0,
-        y: 0,
-        escape: 0,
-        param: 0,
-    };
-    unsafe {
-        *core::ptr::addr_of_mut!(CONSOLE) = Some(fresh);
+    if info.height < font::HEIGHT as u64
+        || info.width < font::WIDTH as u64
+        || info.pitch < info.width.saturating_mul(4)
+    {
+        crate::println!(
+            "fb: framebuffer terlalu kecil ({}x{}, pitch {})",
+            info.width,
+            info.height,
+            info.pitch
+        );
+        return;
     }
 
-    let debug = crate::boot::cmdline()
+    let debug = boot::cmdline()
         .split_whitespace()
         .any(|arg| arg == "nazo.debug");
     QUIET.store(!debug, Ordering::Relaxed);
 
-    let Some(screen) = console() else {
-        return;
-    };
-    screen.clear();
-    for byte in b"probe ansi" {
-        screen.put_char(*byte);
+    {
+        let mut guard = CONSOLE.lock();
+        *guard = Some(Console {
+            addr: info.address,
+            width: info.width,
+            height: info.height,
+            pitch: info.pitch,
+            x: 0,
+            y: 0,
+            escape: 0,
+            params: [0; 4],
+            param_count: 0,
+        });
     }
-    let probe = screen.count_pixels();
-    for byte in b"\x1b[2J" {
-        screen.put_char(*byte);
-    }
-    let cleared = screen.count_pixels();
-    screen.clear();
-    let title = "nazo-os";
-    screen.y = info.height / 3;
-    screen.x = info
-        .width
-        .saturating_sub(title.len() as u64 * font::WIDTH as u64)
-        / 2;
-    for byte in title.bytes() {
-        screen.put_char(byte);
-    }
-    screen.put_char(b'\n');
-    screen.put_char(b'\n');
 
-    let version = "v0.1.0";
-    screen.x = info
-        .width
-        .saturating_sub(version.len() as u64 * font::WIDTH as u64)
-        / 2;
-    for byte in version.bytes() {
-        screen.put_char(byte);
-    }
-    screen.put_char(b'\n');
+    let (probe, cleared) = with_console(|screen| {
+        screen.clear();
+        for byte in b"probe ansi" {
+            screen.put_char(*byte);
+        }
+        let probe = screen.count_pixels();
+        for byte in b"\x1b[2J" {
+            screen.put_char(*byte);
+        }
+        (probe, screen.count_pixels())
+    })
+    .unwrap_or((0, 0));
 
-    let before = screen.count_pixels();
+    let splash = with_console(|screen| {
+        screen.clear();
+        let title = "nazo-os";
+        screen.y = info.height / 3;
+        screen.x = info
+            .width
+            .saturating_sub(title.len() as u64 * font::WIDTH as u64)
+            / 2;
+        for byte in title.bytes() {
+            screen.put_char(byte);
+        }
+        screen.put_char(b'\n');
+        screen.put_char(b'\n');
+        let version = "v0.1.0";
+        screen.x = info
+            .width
+            .saturating_sub(version.len() as u64 * font::WIDTH as u64)
+            / 2;
+        for byte in version.bytes() {
+            screen.put_char(byte);
+        }
+        screen.put_char(b'\n');
+        screen.count_pixels()
+    })
+    .unwrap_or(0);
+
+    let before = with_console(|screen| screen.count_pixels()).unwrap_or(0);
     put_byte(b'#');
-    let after = screen.count_pixels();
+    let after = with_console(|screen| screen.count_pixels()).unwrap_or(0);
 
     crate::println!("fb: uji ANSI 2J {} -> {} piksel", probe, cleared);
     crate::println!(
@@ -231,7 +275,7 @@ pub fn init() {
         info.height,
         info.width / font::WIDTH as u64,
         info.height / font::HEIGHT as u64,
-        after,
+        splash,
         if debug { "debug" } else { "senyap" }
     );
     crate::println!(
@@ -240,27 +284,21 @@ pub fn init() {
     );
 }
 
-fn draw_byte(byte: u8) {
-    if let Some(console) = console() {
-        console.put_char(byte);
-    }
-}
-
 pub fn put_byte(byte: u8) {
     if !QUIET.load(Ordering::Relaxed) {
-        draw_byte(byte);
+        with_console(|screen| screen.put_char(byte));
     }
 }
 
 pub fn status(text: &str) {
-    if let Some(screen) = console() {
-        screen.x = screen.width / 4;
+    with_console(|screen| {
         screen.put_char(b'\n');
+        screen.x = screen.width / 4;
         for byte in b"  [ok] " {
             screen.put_char(*byte);
         }
         for byte in text.bytes() {
             screen.put_char(byte);
         }
-    }
+    });
 }
