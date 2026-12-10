@@ -113,6 +113,27 @@ fn main() {
         Err(err) => user::println!("init: spawn gagal: {:?}", err),
     }
 
+    let mut fs_line = [0u8; 8];
+    let created = user::mkdir("/tmp").is_ok();
+    let opened = user::open("/tmp/halo", 1);
+    if let Ok(fd) = opened {
+        let _ = user::write(fd, b"halo");
+        let _ = user::close(fd);
+    }
+    let mut read = 0u64;
+    if let Ok(fd) = user::open("/tmp/halo", 0) {
+        read = user::read(fd, &mut fs_line).unwrap_or(0);
+        let _ = user::close(fd);
+    }
+    let text = core::str::from_utf8(&fs_line[..read as usize]).unwrap_or("?");
+    user::println!(
+        "init: fs mkdir {} file {} baca {:?} unlink {:?}",
+        created,
+        opened.is_ok(),
+        text,
+        user::unlink("/tmp/halo").is_ok()
+    );
+
     user::println!("init: menjalankan {}", SHELL_PATH);
     if let Err(err) = user::exec(SHELL_PATH) {
         user::eprint!("init: gagal menjalankan {}: {:?}\n", SHELL_PATH, err);

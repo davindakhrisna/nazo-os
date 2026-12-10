@@ -14,7 +14,177 @@ pub fn files() -> impl Iterator<Item = RamFile> {
     })
 }
 
+const NODE_MAX: usize = 16;
+const NAME_MAX: usize = 24;
+const DATA_MAX: usize = 1024;
+
+struct Node {
+    used: bool,
+    dir: bool,
+    parent: usize,
+    name_len: usize,
+    name: [u8; NAME_MAX],
+    len: usize,
+    data: [u8; DATA_MAX],
+}
+
+impl Node {
+    const fn empty() -> Self {
+        Self {
+            used: false,
+            dir: false,
+            parent: 0,
+            name_len: 0,
+            name: [0; NAME_MAX],
+            len: 0,
+            data: [0; DATA_MAX],
+        }
+    }
+}
+
+static mut NODES: [Node; NODE_MAX] = [const { Node::empty() }; NODE_MAX];
+static mut ROOT_READY: bool = false;
+
+fn ensure_root() {
+    unsafe {
+        if !ROOT_READY {
+            NODES[0] = Node::empty();
+            NODES[0].used = true;
+            NODES[0].dir = true;
+            ROOT_READY = true;
+        }
+    }
+}
+
+fn node(id: usize) -> &'static mut Node {
+    unsafe { &mut (*core::ptr::addr_of_mut!(NODES))[id] }
+}
+
+fn split_path(path: &str) -> (&str, &str) {
+    let trimmed = path.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        Some(index) => (&trimmed[..index], &trimmed[index + 1..]),
+        None => ("", trimmed),
+    }
+}
+
+fn find_child(parent: usize, name: &str) -> Option<usize> {
+    for id in 1..NODE_MAX {
+        let entry = node(id);
+        if entry.used
+            && entry.parent == parent
+            && entry.name_len == name.len()
+            && &entry.name[..entry.name_len] == name.as_bytes()
+        {
+            return Some(id);
+        }
+    }
+    None
+}
+
+pub fn resolve_id(path: &str) -> Option<usize> {
+    ensure_root();
+    let trimmed = path.trim_matches('/');
+    let mut current = 0usize;
+    for segment in trimmed.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        if segment.len() > NAME_MAX || !node(current).dir {
+            return None;
+        }
+        current = find_child(current, segment)?;
+    }
+    Some(current)
+}
+
+pub fn create(path: &str, dir: bool) -> Result<usize, shared::Errno> {
+    ensure_root();
+    let (parent_path, name) = split_path(path);
+    if name.is_empty() || name.len() > NAME_MAX {
+        return Err(shared::Errno::InvalidArgument);
+    }
+    let parent_path = if parent_path.is_empty() {
+        "/"
+    } else {
+        parent_path
+    };
+    let Some(parent) = resolve_id(parent_path) else {
+        return Err(shared::Errno::NotFound);
+    };
+    if !node(parent).dir {
+        return Err(shared::Errno::NotFound);
+    }
+    if find_child(parent, name).is_some() {
+        return Err(shared::Errno::InvalidArgument);
+    }
+    let Some(slot) = (1..NODE_MAX).find(|id| !node(*id).used) else {
+        return Err(shared::Errno::OutOfMemory);
+    };
+    let entry = node(slot);
+    entry.used = true;
+    entry.dir = dir;
+    entry.parent = parent;
+    entry.name_len = name.len();
+    entry.name[..name.len()].copy_from_slice(name.as_bytes());
+    Ok(slot)
+}
+
+pub fn unlink(path: &str) -> Result<(), shared::Errno> {
+    ensure_root();
+    let Some(id) = resolve_id(path) else {
+        return Err(shared::Errno::NotFound);
+    };
+    if id == 0 {
+        return Err(shared::Errno::PermissionDenied);
+    }
+    if node(id).dir {
+        for child in 1..NODE_MAX {
+            let entry = node(child);
+            if entry.used && entry.parent == id {
+                return Err(shared::Errno::PermissionDenied);
+            }
+        }
+    }
+    *node(id) = Node::empty();
+    Ok(())
+}
+
+pub fn node_len(id: usize) -> usize {
+    node(id).len
+}
+
+pub fn read_node(id: usize, offset: usize, buf: &mut [u8]) -> Option<usize> {
+    let entry = node(id);
+    if entry.dir || offset > entry.len {
+        return None;
+    }
+    let end = (offset + buf.len()).min(entry.len);
+    buf[..end - offset].copy_from_slice(&entry.data[offset..end]);
+    Some(end - offset)
+}
+
+pub fn write_node(id: usize, offset: usize, data: &[u8]) -> Option<usize> {
+    let entry = node(id);
+    if entry.dir || offset > DATA_MAX {
+        return None;
+    }
+    let end = (offset + data.len()).min(DATA_MAX);
+    entry.data[offset..end].copy_from_slice(&data[..end - offset]);
+    if end > entry.len {
+        entry.len = end;
+    }
+    Some(end - offset)
+}
+
 pub fn find(path: &str) -> Option<&'static [u8]> {
+    ensure_root();
+    if let Some(id) = resolve_id(path) {
+        let entry: &'static Node = node(id);
+        if !entry.dir {
+            return Some(&entry.data[..entry.len]);
+        }
+    }
     boot::modules()
         .iter()
         .find(|module| matches(module.path, path))
