@@ -130,6 +130,11 @@ image() {
 		printf '    module_path: boot():/boot/nazo/%s\n' "$name" >>esp/limine.conf
 	done
 
+	if [[ "${POWEROFF:-0}" == "1" ]]; then
+		printf '1' >esp/boot/nazo/poweroff
+		printf '    module_path: boot():/boot/nazo/poweroff\n' >>esp/limine.conf
+	fi
+
 
 	chmod -R u+w esp
 }
@@ -290,6 +295,7 @@ fullscreen)
 	run_qemu
 	;;
 smoke)
+	POWEROFF=1
 	build
 	image
 	smoke

@@ -55,7 +55,12 @@ pub(crate) unsafe extern "C" fn _start() -> ! {
 
     println!("----------------------------------------");
     println!("nazo-os: boot complete, halting");
-    cpu::exit(0x10);
+    let poweroff = crate::fs::find("/poweroff").is_some();
+    if poweroff {
+        cpu::exit(0x10);
+    }
+    println!("nazo-os: mesin tetap hidup, layar menampilkan splash");
+    cpu::idle();
 }
 
 #[alloc_error_handler]
