@@ -220,6 +220,12 @@ smoke() {
 		"boot: requests honored: entry true, stack true"
 		"boot: module: /boot/nazo/init"
 		"boot: module: /boot/nazo/sh"
+		"init: uptime"
+		"init: stat /sh"
+		"init: seek+dup"
+		"init: stdin"
+		"init: pointer liar -> Err(InvalidArgument)"
+		"fb: uji ANSI"
 		"nazo-os: boot complete, halting"
 	)
 	local failed=0 line
@@ -236,6 +242,10 @@ smoke() {
 			failed=1
 		fi
 	done
+	if ! grep -qE 'elf: cleanup PID 1 .*delta 0' "$log"; then
+		echo "error: resource proses tidak kembali ke kondisi awal" >&2
+		failed=1
+	fi
 	if grep -qiE 'panic|triple fault|page fault' "$log"; then
 		echo "error: kernel melaporkan fault di serial" >&2
 		failed=1

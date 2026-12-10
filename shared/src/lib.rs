@@ -36,3 +36,43 @@ pub enum Errno {
 }
 
 pub type SysResult = Result<u64, Errno>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn syscall_numbers_unique() {
+        let numbers = [
+            SYS_EXIT, SYS_WRITE, SYS_READ, SYS_OPEN, SYS_CLOSE, SYS_BRK, SYS_EXEC, SYS_WAIT,
+            SYS_GETPID, SYS_PIPE, SYS_TIME, SYS_STAT, SYS_SEEK, SYS_DUP,
+        ];
+        for (index, number) in numbers.iter().enumerate() {
+            for other in &numbers[index + 1..] {
+                assert_ne!(number, other);
+            }
+        }
+    }
+
+    #[test]
+    fn errno_is_negative() {
+        let errors = [
+            Errno::InvalidArgument,
+            Errno::NotFound,
+            Errno::NotSupported,
+            Errno::OutOfMemory,
+            Errno::BadFileDescriptor,
+            Errno::PermissionDenied,
+        ];
+        for error in errors {
+            assert!((error as i64) < 0);
+        }
+    }
+
+    #[test]
+    fn standard_fds_are_reserved() {
+        assert_eq!(FD_STDIN, 0);
+        assert_eq!(FD_STDOUT, 1);
+        assert_eq!(FD_STDERR, 2);
+    }
+}
