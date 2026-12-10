@@ -5,6 +5,8 @@
 
 #![no_std]
 
+pub mod help;
+
 use core::fmt::{self, Write};
 
 pub use shared::{FD_STDERR, FD_STDOUT, SYS_EXIT, SYS_WRITE};
