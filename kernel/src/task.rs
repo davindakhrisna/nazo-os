@@ -49,6 +49,7 @@ pub enum FdKind {
     Empty,
     File { data: &'static [u8], offset: usize },
     Pipe { pipe: usize, read: bool },
+    Node { node: usize, offset: usize },
 }
 
 impl FdKind {
@@ -405,6 +406,16 @@ pub fn fd_read(fd: u64, buf: &mut [u8]) -> Result<usize, Errno> {
                 Ok(take)
             }
             FdKind::Pipe { pipe, read: true } => Ok(crate::pipe::read(pipe, buf)),
+            FdKind::Node { node, offset } => {
+                let Some(read) = crate::fs::read_node(node, offset, buf) else {
+                    return Err(Errno::BadFileDescriptor);
+                };
+                entry.kind = FdKind::Node {
+                    node,
+                    offset: offset + read,
+                };
+                Ok(read)
+            }
             _ => Err(Errno::BadFileDescriptor),
         }
     }
@@ -432,6 +443,10 @@ pub fn fd_alloc(kind: FdKind) -> Option<u64> {
         }
     }
     None
+}
+
+pub fn fd_open_node(node: usize) -> Result<u64, Errno> {
+    fd_alloc(FdKind::Node { node, offset: 0 }).ok_or(Errno::OutOfMemory)
 }
 
 pub fn fd_dup(fd: u64) -> Result<u64, Errno> {
@@ -478,6 +493,16 @@ pub fn fd_seek(fd: u64, offset: u64) -> Result<u64, Errno> {
                 };
                 Ok(offset)
             }
+            FdKind::Node { node, .. } => {
+                if offset > crate::fs::node_len(node) as u64 {
+                    return Err(Errno::InvalidArgument);
+                }
+                entry.kind = FdKind::Node {
+                    node,
+                    offset: offset as usize,
+                };
+                Ok(offset)
+            }
             _ => Err(Errno::BadFileDescriptor),
         }
     }
@@ -496,6 +521,16 @@ pub fn fd_write(fd: u64, data: &[u8]) -> Result<usize, Errno> {
         }
         match entry.kind {
             FdKind::Pipe { pipe, read: false } => Ok(crate::pipe::write(pipe, data)),
+            FdKind::Node { node, offset } => {
+                let Some(written) = crate::fs::write_node(node, offset, data) else {
+                    return Err(Errno::BadFileDescriptor);
+                };
+                entry.kind = FdKind::Node {
+                    node,
+                    offset: offset + written,
+                };
+                Ok(written)
+            }
             _ => Err(Errno::BadFileDescriptor),
         }
     }

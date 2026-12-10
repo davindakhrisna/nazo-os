@@ -2,8 +2,8 @@ use core::arch::asm;
 
 use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
-    SYS_GETPID, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN, SYS_STAT, SYS_TIME, SYS_WAIT,
-    SYS_WRITE,
+    SYS_GETPID, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN, SYS_STAT, SYS_TIME,
+    SYS_UNLINK, SYS_WAIT, SYS_WRITE,
 };
 
 use crate::console;
@@ -113,6 +113,8 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
             Err(err) => errno(err),
         },
         SYS_SPAWN => sys_spawn(frame.rdi, frame.rsi, frame.cs),
+        SYS_UNLINK => sys_unlink(frame.rdi, frame.rsi, frame.cs),
+        SYS_MKDIR => sys_mkdir(frame.rdi, frame.rsi, frame.cs),
         _ => errno(Errno::InvalidArgument),
     }
 }
@@ -190,15 +192,46 @@ fn sys_brk(addr: u64) -> u64 {
     page
 }
 
-fn sys_open(ptr: u64, len: u64, _flags: u64, cs: u64) -> u64 {
+fn sys_open(ptr: u64, len: u64, flags: u64, cs: u64) -> u64 {
     let Some(path) = user_str(ptr, len, cs) else {
         return errno(Errno::InvalidArgument);
     };
+    if flags & 1 != 0 {
+        let _ = crate::fs::create(path, false);
+    }
+    if let Some(node) = crate::fs::resolve_id(path)
+        && crate::fs::find(path).is_some()
+    {
+        return match crate::task::fd_open_node(node) {
+            Ok(fd) => fd,
+            Err(err) => errno(err),
+        };
+    }
     let Some(data) = crate::fs::find(path) else {
         return errno(Errno::NotFound);
     };
     match crate::task::fd_open(data) {
         Ok(fd) => fd,
+        Err(err) => errno(err),
+    }
+}
+
+fn sys_mkdir(ptr: u64, len: u64, cs: u64) -> u64 {
+    let Some(path) = user_str(ptr, len, cs) else {
+        return errno(Errno::InvalidArgument);
+    };
+    match crate::fs::create(path, true) {
+        Ok(_) => 0,
+        Err(err) => errno(err),
+    }
+}
+
+fn sys_unlink(ptr: u64, len: u64, cs: u64) -> u64 {
+    let Some(path) = user_str(ptr, len, cs) else {
+        return errno(Errno::InvalidArgument);
+    };
+    match crate::fs::unlink(path) {
+        Ok(()) => 0,
         Err(err) => errno(err),
     }
 }

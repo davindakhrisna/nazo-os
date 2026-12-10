@@ -15,8 +15,8 @@ use core::fmt::{self, Write};
 
 pub use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
-    SYS_GETPID, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN, SYS_STAT, SYS_TIME, SYS_WAIT,
-    SYS_WRITE, SysResult,
+    SYS_GETPID, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN, SYS_STAT, SYS_TIME,
+    SYS_UNLINK, SYS_WAIT, SYS_WRITE, SysResult,
 };
 
 fn decode(raw: u64) -> SysResult {
@@ -217,6 +217,14 @@ pub fn stat(path: &str) -> Result<(u64, u64), Errno> {
 
 pub fn spawn(path: &str) -> SysResult {
     syscall2(SYS_SPAWN, path.as_ptr() as u64, path.len() as u64)
+}
+
+pub fn mkdir(path: &str) -> SysResult {
+    syscall2(SYS_MKDIR, path.as_ptr() as u64, path.len() as u64)
+}
+
+pub fn unlink(path: &str) -> SysResult {
+    syscall2(SYS_UNLINK, path.as_ptr() as u64, path.len() as u64)
 }
 
 pub fn exit(code: u64) -> ! {
