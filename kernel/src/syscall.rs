@@ -2,8 +2,9 @@ use core::arch::asm;
 
 use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
-    SYS_GETARGS, SYS_GETPID, SYS_LOG, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN,
-    SYS_STAT, SYS_SYNC, SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE,
+    SYS_GETARGS, SYS_GETPID, SYS_LOG, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_POLL, SYS_READ,
+    SYS_READDIR, SYS_SEEK, SYS_SLEEP, SYS_SPAWN, SYS_STAT, SYS_SYNC, SYS_TIME, SYS_UNLINK,
+    SYS_WAIT, SYS_WRITE,
 };
 
 use crate::console;
@@ -121,6 +122,9 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
         },
         SYS_LOG => sys_log(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         SYS_GETARGS => sys_getargs(frame.rdi, frame.rsi, frame.cs),
+        SYS_SLEEP => sys_sleep(frame.rdi),
+        SYS_POLL => sys_poll(frame.rdi),
+        SYS_READDIR => sys_readdir(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         _ => errno(Errno::InvalidArgument),
     }
 }
@@ -330,6 +334,55 @@ fn sys_log(cmd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
     }
 }
 
+fn sys_sleep(ms: u64) -> u64 {
+    crate::task::sleep_current(ms);
+    0
+}
+
+fn sys_poll(fd: u64) -> u64 {
+    if fd == FD_STDIN {
+        return crate::keyboard::has_stdin() as u64;
+    }
+    1
+}
+
+fn sys_readdir(ptr: u64, len: u64, index: u64, cs: u64) -> u64 {
+    if !(2..=256).contains(&len) {
+        return errno(Errno::InvalidArgument);
+    }
+    if cs & 0x3 == 0x3
+        && (!crate::mem::user_range_ok(ptr, len, false)
+            || !crate::mem::user_range_ok(ptr, len, true))
+    {
+        return errno(Errno::InvalidArgument);
+    }
+
+    let mut path = [0u8; 256];
+    let mut path_len = 0usize;
+    while path_len < len as usize {
+        let byte = unsafe { (ptr as *const u8).add(path_len).read_volatile() };
+        if byte == 0 {
+            break;
+        }
+        path[path_len] = byte;
+        path_len += 1;
+    }
+    let Ok(path) = core::str::from_utf8(&path[..path_len]) else {
+        return errno(Errno::InvalidArgument);
+    };
+    let Some(dir) = crate::fs::resolve_id(path) else {
+        return errno(Errno::NotFound);
+    };
+
+    let mut name = [0u8; 256];
+    let Some((name_len, is_dir)) = crate::fs::child_name(dir, index as usize, &mut name) else {
+        return 0;
+    };
+    unsafe {
+        core::ptr::copy_nonoverlapping(name.as_ptr(), ptr as *mut u8, name_len);
+    }
+    (name_len as u64) | ((is_dir as u64) << 32)
+}
 fn sys_getargs(ptr: u64, len: u64, cs: u64) -> u64 {
     if len == 0 || (cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, len, true)) {
         return errno(Errno::InvalidArgument);

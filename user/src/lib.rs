@@ -15,8 +15,9 @@ use core::fmt::{self, Write};
 
 pub use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
-    SYS_GETARGS, SYS_GETPID, SYS_LOG, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN,
-    SYS_STAT, SYS_SYNC, SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE, SysResult,
+    SYS_GETARGS, SYS_GETPID, SYS_LOG, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_POLL, SYS_READ,
+    SYS_READDIR, SYS_SEEK, SYS_SLEEP, SYS_SPAWN, SYS_STAT, SYS_SYNC, SYS_TIME, SYS_UNLINK,
+    SYS_WAIT, SYS_WRITE, SysResult,
 };
 
 fn decode(raw: u64) -> SysResult {
@@ -245,6 +246,35 @@ pub fn log_read(kind: u64, offset: u64, buffer: &mut [u8]) -> SysResult {
     )
 }
 
+pub fn sleep(ms: u64) -> SysResult {
+    syscall2(SYS_SLEEP, ms, 0)
+}
+
+pub fn poll(fd: u64) -> SysResult {
+    syscall2(SYS_POLL, fd, 0)
+}
+
+pub fn readdir(path: &str, index: u64, buffer: &mut [u8]) -> SysResult {
+    if path.len() + 1 > buffer.len() {
+        return Err(Errno::InvalidArgument);
+    }
+    buffer[..path.len()].copy_from_slice(path.as_bytes());
+    buffer[path.len()] = 0;
+    syscall3(
+        SYS_READDIR,
+        buffer.as_mut_ptr() as u64,
+        buffer.len() as u64,
+        index,
+    )
+}
+
+pub const KEY_UP: u8 = 0x80;
+pub const KEY_DOWN: u8 = 0x81;
+pub const KEY_LEFT: u8 = 0x82;
+pub const KEY_RIGHT: u8 = 0x83;
+pub const KEY_HOME: u8 = 0x84;
+pub const KEY_END: u8 = 0x85;
+pub const KEY_DELETE: u8 = 0x86;
 pub fn mkdir(path: &str) -> SysResult {
     syscall2(SYS_MKDIR, path.as_ptr() as u64, path.len() as u64)
 }

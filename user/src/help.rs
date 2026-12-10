@@ -48,6 +48,36 @@ pub const COMMANDS: &[CommandInfo] = &[
         summary: "Keluar dari shell",
         usage: "exit [kode]",
     },
+    CommandInfo {
+        name: "htop",
+        summary: "Monitor proses dan penggunaan memori",
+        usage: "htop",
+    },
+    CommandInfo {
+        name: "snake",
+        summary: "Game ular (WASD/panah, q keluar)",
+        usage: "snake",
+    },
+    CommandInfo {
+        name: "editor",
+        summary: "Editor teks layar penuh (ESC s simpan, ESC q keluar)",
+        usage: "editor [file]",
+    },
+    CommandInfo {
+        name: "mkdir",
+        summary: "Buat direktori baru",
+        usage: "mkdir <path>",
+    },
+    CommandInfo {
+        name: "log",
+        summary: "Lihat log boot sistem atau apic-timer",
+        usage: "log --system | log --timer",
+    },
+    CommandInfo {
+        name: "sh",
+        summary: "Shell nazo-os",
+        usage: "sh",
+    },
 ];
 
 pub fn find_command(name: &str) -> Option<&'static CommandInfo> {
@@ -60,6 +90,14 @@ pub fn print_all() {
         println!("  {:<10} - {}", cmd.name, cmd.summary);
     }
     println!("\nKetik `help <perintah>` untuk melihat cara penggunaan.");
+}
+
+pub fn print_apps() {
+    println!("Aplikasi CLI nazo-os:");
+    for cmd in COMMANDS {
+        println!("  {:<10} - {}", cmd.name, cmd.summary);
+    }
+    println!("\nJalankan dengan mengetik namanya, contoh: `snake` atau `editor catatan.txt`.");
 }
 
 pub fn print_command(name: &str) -> bool {

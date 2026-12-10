@@ -108,6 +108,7 @@ struct Task {
     brk: u64,
     args: [u8; ARGS_MAX],
     args_len: usize,
+    wake_at: u64,
     irq_mask: bool,
 }
 
@@ -126,6 +127,7 @@ impl Task {
             brk: 0,
             args: [0; ARGS_MAX],
             args_len: 0,
+            wake_at: 0,
             irq_mask: false,
         }
     }
@@ -324,6 +326,7 @@ fn spawn_in(
                     brk: 0,
                     args: args_buf,
                     args_len,
+                    wake_at: 0,
                     irq_mask: false,
                 };
                 if let Some((user_entry, user_stack)) = user {
@@ -413,7 +416,27 @@ pub fn is_finished(id: usize) -> bool {
     id < MAX_TASKS && unsafe { matches!(TASKS[id].state, TaskState::Zombie | TaskState::Unused) }
 }
 
+pub fn sleep_current(ms: u64) {
+    let deadline = crate::cpu::uptime_ms().saturating_add(ms.min(60_000));
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        (*tasks)[CURRENT_TASK].wake_at = deadline;
+        (*tasks)[CURRENT_TASK].state = TaskState::Blocked;
+    }
+    schedule();
+}
+
 pub fn on_timer_tick() {
+    let now = crate::cpu::uptime_ms();
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        for task in (*tasks).iter_mut() {
+            if task.state == TaskState::Blocked && task.wake_at != 0 && now >= task.wake_at {
+                task.wake_at = 0;
+                task.state = TaskState::Ready;
+            }
+        }
+    }
     schedule();
 }
 
@@ -427,6 +450,7 @@ pub fn reset_for_exec(id: usize) {
         (*tasks)[id].brk = 0;
         (*tasks)[id].args = [0; ARGS_MAX];
         (*tasks)[id].args_len = 0;
+        (*tasks)[id].wake_at = 0;
         (*tasks)[id].fpu = FpuState::default_state();
         (*tasks)[id].waiting_for = 0;
     }

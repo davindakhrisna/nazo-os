@@ -156,6 +156,9 @@ fn read_line(buf: &mut LineBuffer) -> Option<&str> {
 fn execute_builtin(cmd: &Command<'_>, cwd: &mut user::path::Cwd) -> Option<ExecOutcome> {
     match cmd.name {
         "help" => {
+            if !cmd.args_slice().is_empty() {
+                return Some(execute_external(cmd));
+            }
             user::println!("Perintah bawaan nazo-os shell:");
             user::println!("  help          Tampilkan daftar perintah");
             user::println!("  pwd           Tampilkan direktori kerja saat ini");
@@ -163,6 +166,7 @@ fn execute_builtin(cmd: &Command<'_>, cwd: &mut user::path::Cwd) -> Option<ExecO
             user::println!("  echo [teks]   Cetak teks ke output");
             user::println!("  clear         Bersihkan layar terminal");
             user::println!("  exit [kode]   Keluar dari shell");
+            user::println!("Ketik `help --aplikasi` untuk daftar aplikasi CLI.");
             Some(ExecOutcome::Continue)
         }
         "pwd" => {

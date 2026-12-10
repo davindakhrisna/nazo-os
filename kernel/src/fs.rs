@@ -296,6 +296,26 @@ pub fn unlink(path: &str) -> Result<(), shared::Errno> {
     Ok(())
 }
 
+pub fn child_name(dir: usize, index: usize, out: &mut [u8]) -> Option<(usize, bool)> {
+    let _guard = FS_LOCK.lock();
+    ensure_root();
+    let mut seen = 0;
+    for id in 0..NODE_MAX {
+        let Some(entry) = node(id) else {
+            continue;
+        };
+        if id == dir || !entry.used || entry.parent != dir {
+            continue;
+        }
+        if seen == index {
+            let len = entry.name_len.min(out.len());
+            out[..len].copy_from_slice(&entry.name[..len]);
+            return Some((len, entry.dir));
+        }
+        seen += 1;
+    }
+    None
+}
 pub fn is_file(id: usize) -> bool {
     let _guard = FS_LOCK.lock();
     node(id).map(|entry| !entry.dir).unwrap_or(false)
