@@ -9,11 +9,13 @@
 
 extern crate alloc;
 
+mod apic;
 mod boot;
 mod console;
 mod cpu;
 mod elf;
 mod heap;
+mod keyboard;
 mod mem;
 mod syscall;
 mod task;
@@ -36,6 +38,9 @@ pub unsafe extern "C" fn _start() -> ! {
     boot::print_summary();
     mem::init();
     heap::init();
+    apic::init();
+    keyboard::init();
+    task::init();
 
     println!("----------------------------------------");
     println!("nazo-os: boot complete, halting");
