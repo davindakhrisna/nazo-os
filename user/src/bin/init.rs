@@ -66,8 +66,52 @@ fn main() {
         Err(err) => user::println!("init: pipe gagal: {:?}", err),
     }
 
+    user::println!("init: uptime {} ms", user::time().unwrap_or(0));
+    match user::stat("/sh") {
+        Ok((size, _)) => user::println!("init: stat /sh {} byte", size),
+        Err(err) => user::println!("init: stat gagal: {:?}", err),
+    }
+    match user::open("/sh", 0) {
+        Ok(fd) => {
+            let _ = user::seek(fd, 4);
+            let mut magic = [0u8; 4];
+            let _ = user::read(fd, &mut magic);
+            let mut copy = [0u8; 4];
+            let _ = user::seek(fd, 4);
+            if let Ok(dup_fd) = user::dup(fd) {
+                let _ = user::read(dup_fd, &mut copy);
+                let _ = user::close(dup_fd);
+            }
+            user::println!("init: seek+dup {:02x?} vs {:02x?}", magic, copy);
+            let _ = user::close(fd);
+        }
+        Err(err) => user::println!("init: seek/dup gagal: {:?}", err),
+    }
+
+    user::println!(
+        "init: pointer liar -> {:?}",
+        user::syscall3(user::SYS_WRITE, 1, 0xdead_0000, 8)
+    );
+
+    let mut stdin = [0u8; 8];
+    match user::read(0, &mut stdin) {
+        Ok(read) => {
+            let text = core::str::from_utf8(&stdin[..read as usize]).unwrap_or("?");
+            user::println!("init: stdin {} byte {:?}", read, text);
+        }
+        Err(err) => user::println!("init: stdin gagal: {:?}", err),
+    }
+
     let mut probe = [0u8; 1];
     user::println!("init: read(99) -> {:?}", user::read(99, &mut probe));
+
+    match user::spawn("/help") {
+        Ok(pid) => {
+            let code = user::wait(pid).unwrap_or(u64::MAX);
+            user::println!("init: spawn /help pid {} selesai kode {}", pid, code);
+        }
+        Err(err) => user::println!("init: spawn gagal: {:?}", err),
+    }
 
     user::println!("init: menjalankan {}", SHELL_PATH);
     if let Err(err) = user::exec(SHELL_PATH) {

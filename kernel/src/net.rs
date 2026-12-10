@@ -59,6 +59,8 @@ struct E1000TxDesc {
 struct NetState {
     mmio_virt: u64,
     mac: [u8; 6],
+    rx_ring_virt: u64,
+    rx_cur: usize,
     tx_ring_virt: u64,
     tx_tail: usize,
 }
@@ -327,6 +329,8 @@ pub fn init() {
             NET = Some(NetState {
                 mmio_virt,
                 mac,
+                rx_ring_virt: rx_virt,
+                rx_cur: 0,
                 tx_ring_virt: tx_virt,
                 tx_tail: 0,
             });
@@ -354,5 +358,90 @@ pub fn init() {
             "net: detected NIC {:04x}:{:04x} at MMIO 0x{:x}",
             vendor, device, mmio_phys
         );
+    }
+}
+
+/// Memeriksa RX descriptor ring e1000 dan meneruskan paket yang diterima ke stack.
+#[allow(dead_code)]
+pub fn poll_rx() -> usize {
+    let Some(net) = (unsafe {
+        core::ptr::addr_of_mut!(NET)
+            .as_mut()
+            .and_then(|n| n.as_mut())
+    }) else {
+        return 0;
+    };
+
+    let mut count = 0;
+    unsafe {
+        loop {
+            let desc = (net.rx_ring_virt as *mut E1000RxDesc).add(net.rx_cur);
+            if ((*desc).status & 0x01) == 0 {
+                break;
+            }
+            let len = (*desc).length as usize;
+            if len >= 14 && (*desc).addr != 0 {
+                let pkt_virt = mem::phys_to_virt((*desc).addr);
+                let pkt = core::slice::from_raw_parts(pkt_virt, len);
+                handle_packet(pkt);
+                count += 1;
+            }
+            (*desc).status = 0;
+            mmio_write(net.mmio_virt, E1000_RDT, net.rx_cur as u32);
+            net.rx_cur = (net.rx_cur + 1) % RING_COUNT;
+        }
+    }
+    count
+}
+
+fn handle_packet(pkt: &[u8]) {
+    if pkt.len() < 14 {
+        return;
+    }
+    let src_mac = [pkt[6], pkt[7], pkt[8], pkt[9], pkt[10], pkt[11]];
+    let ethertype = u16::from_be_bytes([pkt[12], pkt[13]]);
+    let payload = &pkt[14..];
+
+    match ethertype {
+        ETHERTYPE_ARP if payload.len() >= 28 => {
+            let op = u16::from_be_bytes([payload[6], payload[7]]);
+            let sender_ip = [payload[14], payload[15], payload[16], payload[17]];
+            println!(
+                "net: rx ARP op={} from {}.{}.{}.{}",
+                op, sender_ip[0], sender_ip[1], sender_ip[2], sender_ip[3]
+            );
+        }
+        ETHERTYPE_IPV4 if payload.len() >= 20 => {
+            let ihl = ((payload[0] & 0x0F) as usize) * 4;
+            if ihl < 20 || payload.len() < ihl {
+                return;
+            }
+            let proto = payload[9];
+            let src_ip = [payload[12], payload[13], payload[14], payload[15]];
+            let dst_ip = [payload[16], payload[17], payload[18], payload[19]];
+            let l4 = &payload[ihl..];
+
+            if proto == IP_PROTO_ICMP && l4.len() >= 8 {
+                let icmp_type = l4[0];
+                let seq = u16::from_be_bytes([l4[6], l4[7]]);
+                if icmp_type == 0 {
+                    println!(
+                        "net: rx ICMP echo reply from {}.{}.{}.{} seq={}",
+                        src_ip[0], src_ip[1], src_ip[2], src_ip[3], seq
+                    );
+                } else if icmp_type == 8 && dst_ip == OUR_IP {
+                    let mut reply = [0u8; 64];
+                    let rlen = l4.len().min(reply.len());
+                    reply[..rlen].copy_from_slice(&l4[..rlen]);
+                    reply[0] = 0; // Echo Reply
+                    reply[2] = 0;
+                    reply[3] = 0;
+                    let csum = checksum(&reply[..rlen]);
+                    reply[2..4].copy_from_slice(&csum.to_be_bytes());
+                    send_ipv4(src_mac, src_ip, IP_PROTO_ICMP, &reply[..rlen]);
+                }
+            }
+        }
+        _ => {}
     }
 }

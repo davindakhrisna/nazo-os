@@ -13,6 +13,8 @@ struct Console {
     pitch: u64,
     x: u64,
     y: u64,
+    escape: u8,
+    param: u32,
 }
 
 static mut CONSOLE: Option<Console> = None;
@@ -33,7 +35,57 @@ impl Console {
         self.y = 0;
     }
 
+    fn erase_line(&mut self) {
+        let rows = self.height.min(self.y + font::HEIGHT as u64);
+        for row in self.y..rows {
+            for column in self.x..self.width {
+                self.pixel(column, row, 0);
+            }
+        }
+    }
+
     fn put_char(&mut self, byte: u8) {
+        match self.escape {
+            0 => {
+                if byte == 0x1b {
+                    self.escape = 1;
+                    return;
+                }
+            }
+            1 => {
+                if byte == b'[' {
+                    self.escape = 2;
+                    self.param = 0;
+                } else {
+                    self.escape = 0;
+                }
+                return;
+            }
+            _ => {
+                match byte {
+                    b'0'..=b'9' => {
+                        self.param = self.param.saturating_mul(10);
+                        self.param = self.param.saturating_add((byte - b'0') as u32);
+                        return;
+                    }
+                    b';' => return,
+                    b'J' => {
+                        if self.param == 2 {
+                            self.clear();
+                        }
+                    }
+                    b'H' | b'f' => {
+                        self.x = 0;
+                        self.y = 0;
+                    }
+                    b'K' => self.erase_line(),
+                    _ => {}
+                }
+                self.escape = 0;
+                return;
+            }
+        }
+
         match byte {
             b'\n' => {
                 self.x = 0;
@@ -121,6 +173,8 @@ pub fn init() {
         pitch: info.pitch,
         x: 0,
         y: 0,
+        escape: 0,
+        param: 0,
     };
     unsafe {
         *core::ptr::addr_of_mut!(CONSOLE) = Some(fresh);
@@ -135,7 +189,15 @@ pub fn init() {
         return;
     };
     screen.clear();
-
+    for byte in b"probe ansi" {
+        screen.put_char(*byte);
+    }
+    let probe = screen.count_pixels();
+    for byte in b"\x1b[2J" {
+        screen.put_char(*byte);
+    }
+    let cleared = screen.count_pixels();
+    screen.clear();
     let title = "nazo-os";
     screen.y = info.height / 3;
     screen.x = info
@@ -162,6 +224,7 @@ pub fn init() {
     put_byte(b'#');
     let after = screen.count_pixels();
 
+    crate::println!("fb: uji ANSI 2J {} -> {} piksel", probe, cleared);
     crate::println!(
         "fb: konsol {}x{} {}x{} karakter, splash {} piksel, mode {}",
         info.width,

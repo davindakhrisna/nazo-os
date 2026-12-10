@@ -1,8 +1,9 @@
 use core::arch::asm;
 
 use shared::{
-    Errno, FD_STDERR, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETPID, SYS_OPEN,
-    SYS_PIPE, SYS_READ, SYS_WAIT, SYS_WRITE,
+    Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
+    SYS_GETPID, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN, SYS_STAT, SYS_TIME, SYS_WAIT,
+    SYS_WRITE,
 };
 
 use crate::console;
@@ -101,6 +102,17 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
         SYS_CLOSE => sys_close(frame.rdi),
         SYS_BRK => sys_brk(frame.rdi),
         SYS_PIPE => sys_pipe(frame.rdi, frame.cs),
+        SYS_TIME => crate::cpu::uptime_ms(),
+        SYS_STAT => sys_stat(frame.rdi, frame.rsi, frame.rdx, frame.cs),
+        SYS_SEEK => match crate::task::fd_seek(frame.rdi, frame.rsi) {
+            Ok(offset) => offset,
+            Err(err) => errno(err),
+        },
+        SYS_DUP => match crate::task::fd_dup(frame.rdi) {
+            Ok(fd) => fd,
+            Err(err) => errno(err),
+        },
+        SYS_SPAWN => sys_spawn(frame.rdi, frame.rsi, frame.cs),
         _ => errno(Errno::InvalidArgument),
     }
 }
@@ -116,7 +128,7 @@ fn sys_write(fd: u64, buf: u64, len: u64, cs: u64) -> u64 {
     if len == 0 {
         return 0;
     }
-    if cs & 0x3 == 0x3 && buf >= 0x0000_8000_0000_0000 {
+    if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(buf, len, false) {
         return errno(Errno::InvalidArgument);
     }
 
@@ -135,7 +147,7 @@ fn user_str(ptr: u64, len: u64, cs: u64) -> Option<&'static str> {
     if len == 0 || len > 256 {
         return None;
     }
-    if cs & 0x3 == 0x3 && ptr >= 0x0000_8000_0000_0000 {
+    if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, len, false) {
         return None;
     }
     let bytes = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
@@ -195,18 +207,49 @@ fn sys_read(fd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
     if len == 0 {
         return 0;
     }
-    if len > MAX_WRITE || (cs & 0x3 == 0x3 && ptr >= 0x0000_8000_0000_0000) {
+    if len > MAX_WRITE || (cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, len, true)) {
         return errno(Errno::InvalidArgument);
     }
     let buffer = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) };
+    if fd == FD_STDIN {
+        return crate::keyboard::read_stdin(buffer) as u64;
+    }
     match crate::task::fd_read(fd, buffer) {
         Ok(read) => read as u64,
         Err(err) => errno(err),
     }
 }
 
+fn sys_stat(ptr: u64, len: u64, out: u64, cs: u64) -> u64 {
+    let Some(path) = user_str(ptr, len, cs) else {
+        return errno(Errno::InvalidArgument);
+    };
+    if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(out, 16, true) {
+        return errno(Errno::InvalidArgument);
+    }
+    let Some(data) = crate::fs::find(path) else {
+        return errno(Errno::NotFound);
+    };
+    unsafe {
+        let slot = out as *mut u64;
+        core::ptr::write_unaligned(slot, data.len() as u64);
+        core::ptr::write_unaligned(slot.add(1), 0);
+    }
+    0
+}
+
+fn sys_spawn(ptr: u64, len: u64, cs: u64) -> u64 {
+    let Some(path) = user_str(ptr, len, cs) else {
+        return errno(Errno::InvalidArgument);
+    };
+    match crate::elf::spawn(path) {
+        Ok(pid) => pid as u64,
+        Err(err) => errno(err),
+    }
+}
+
 fn sys_pipe(ptr: u64, cs: u64) -> u64 {
-    if cs & 0x3 == 0x3 && (ptr >= 0x0000_8000_0000_0000 || !ptr.is_multiple_of(8)) {
+    if cs & 0x3 == 0x3 && (!ptr.is_multiple_of(8) || !crate::mem::user_range_ok(ptr, 16, true)) {
         return errno(Errno::InvalidArgument);
     }
     let Some((read_fd, write_fd)) = crate::pipe::create() else {
@@ -228,7 +271,10 @@ fn sys_close(fd: u64) -> u64 {
 }
 
 fn sys_exec(frame: &mut Frame, ptr: u64, len: u64) -> u64 {
-    if len == 0 || len > 256 || (frame.cs & 0x3 == 0x3 && ptr >= 0x0000_8000_0000_0000) {
+    if len == 0
+        || len > 256
+        || (frame.cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, len, false))
+    {
         return errno(Errno::InvalidArgument);
     }
     let bytes = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
