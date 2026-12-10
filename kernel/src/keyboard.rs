@@ -1,5 +1,3 @@
-use core::arch::asm;
-
 use crate::console::inb;
 use crate::mem::SpinLock;
 use crate::println;
@@ -153,27 +151,34 @@ pub fn pop_event() -> Option<KeyEvent> {
 
 #[allow(dead_code)]
 pub fn read_stdin(buf: &mut [u8]) -> usize {
-    if buf.is_empty() {
-        return 0;
+    let mut written = 0;
+    while written < buf.len() {
+        let Some(ev) = pop_event() else {
+            break;
+        };
+        if !ev.pressed {
+            continue;
+        }
+        let byte = match ev.code {
+            KeyCode::Char(c) => Some(c),
+            KeyCode::Enter => Some(b'\n'),
+            KeyCode::Backspace => Some(b'\x08'),
+            _ => None,
+        };
+        if let Some(b) = byte {
+            buf[written] = b;
+            written += 1;
+        }
     }
+    written
+}
 
-    loop {
-        if let Some(ev) = pop_event()
-            && ev.pressed
-        {
-            let byte = match ev.code {
-                KeyCode::Char(c) => Some(c),
-                KeyCode::Enter => Some(b'\n'),
-                KeyCode::Backspace => Some(b'\x08'),
-                _ => None,
-            };
-            if let Some(b) = byte {
-                buf[0] = b;
-                return 1;
-            }
-        }
-        unsafe {
-            asm!("hlt", options(nomem, nostack));
-        }
+pub fn inject(bytes: &[u8]) {
+    let mut keyboard = KEYBOARD.lock();
+    for byte in bytes {
+        keyboard.push(KeyEvent {
+            code: KeyCode::Char(*byte),
+            pressed: true,
+        });
     }
 }
