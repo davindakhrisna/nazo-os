@@ -39,6 +39,13 @@ impl<T> SpinLock<T> {
     }
 
     pub fn lock(&self) -> SpinLockGuard<'_, T> {
+        let rflags: u64;
+        unsafe {
+            asm!("pushfq; pop {}", out(reg) rflags, options(nomem, preserves_flags));
+            asm!("cli", options(nomem, nostack, preserves_flags));
+        }
+        let irq_was_enabled = (rflags & (1 << 9)) != 0;
+
         while self
             .locked
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -46,12 +53,16 @@ impl<T> SpinLock<T> {
         {
             core::hint::spin_loop();
         }
-        SpinLockGuard { lock: self }
+        SpinLockGuard {
+            lock: self,
+            irq_was_enabled,
+        }
     }
 }
 
 pub struct SpinLockGuard<'a, T> {
     lock: &'a SpinLock<T>,
+    irq_was_enabled: bool,
 }
 
 impl<T> Deref for SpinLockGuard<'_, T> {
@@ -70,6 +81,11 @@ impl<T> DerefMut for SpinLockGuard<'_, T> {
 impl<T> Drop for SpinLockGuard<'_, T> {
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
+        if self.irq_was_enabled {
+            unsafe {
+                asm!("sti", options(nomem, nostack, preserves_flags));
+            }
+        }
     }
 }
 
