@@ -135,6 +135,7 @@ image() {
 }
 
 run_qemu() {
+	ensure_data_disk
 	local ovmf
 	if ! ovmf="$(find_ovmf)"; then
 		echo "error: OVMF firmware not found. Set OVMF_CODE to edk2-x86_64-code.fd." >&2
@@ -145,6 +146,7 @@ run_qemu() {
 		-m 512M
 		-drive "if=pflash,format=raw,readonly=on,file=$ovmf"
 		-drive "format=raw,file=fat:rw:esp"
+		-drive "format=raw,file=$ROOT/disk.img,index=1"
 	)
 	local -a extra=()
 	if [[ -n "${QEMU_ARGS:-}" ]]; then
@@ -164,7 +166,14 @@ run_qemu() {
 
 
 
+ensure_data_disk() {
+	if [[ ! -f "$ROOT/disk.img" ]]; then
+		dd if=/dev/zero of="$ROOT/disk.img" bs=1M count=8 status=none
+	fi
+}
+
 smoke() {
+	ensure_data_disk
 	local ovmf log
 	if ! ovmf="$(find_ovmf)"; then
 		echo "error: OVMF firmware not found. Set OVMF_CODE to edk2-x86_64-code.fd." >&2
@@ -187,6 +196,7 @@ smoke() {
 		-device "isa-debug-exit,iobase=0xf4,iosize=0x04"
 		-drive "if=pflash,format=raw,readonly=on,file=$ovmf"
 		-drive "format=raw,file=fat:rw:esp"
+		-drive "format=raw,file=$ROOT/disk.img,index=1"
 	)
 	local rc=0
 	set +e
