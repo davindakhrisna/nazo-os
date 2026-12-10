@@ -5,11 +5,15 @@
 
 #![no_std]
 #![no_main]
+#![feature(alloc_error_handler)]
+
+extern crate alloc;
 
 mod boot;
 mod console;
 mod cpu;
 mod elf;
+mod heap;
 mod mem;
 mod syscall;
 mod task;
@@ -31,10 +35,22 @@ pub unsafe extern "C" fn _start() -> ! {
 
     boot::print_summary();
     mem::init();
+    heap::init();
 
     println!("----------------------------------------");
     println!("nazo-os: boot complete, halting");
     cpu::exit(0x10);
+}
+
+#[alloc_error_handler]
+fn alloc_error(layout: core::alloc::Layout) -> ! {
+    println!();
+    println!(
+        "KERNEL PANIC: alokasi {} byte (align {}) gagal",
+        layout.size(),
+        layout.align()
+    );
+    cpu::halt_loop()
 }
 
 #[panic_handler]
