@@ -1,4 +1,4 @@
-use core::arch::naked_asm;
+use core::arch::{asm, naked_asm};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::mem;
@@ -72,10 +72,30 @@ impl Fd {
     }
 }
 
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct FpuState {
+    data: [u8; 512],
+}
+
+impl FpuState {
+    const fn default_state() -> Self {
+        let mut data = [0u8; 512];
+        // x87 FPU Control Word (FCW) = 0x037F
+        data[0] = 0x7F;
+        data[1] = 0x03;
+        // SSE MXCSR = 0x1F80 (mask all SIMD exceptions)
+        data[24] = 0x80;
+        data[25] = 0x1F;
+        Self { data }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Task {
     state: TaskState,
     ctx: Context,
+    fpu: FpuState,
     entry: Option<fn()>,
     pml4: u64,
     exit_code: u64,
@@ -89,6 +109,7 @@ impl Task {
         Self {
             state: TaskState::Unused,
             ctx: Context::empty(),
+            fpu: FpuState::default_state(),
             entry: None,
             pml4: 0,
             exit_code: 0,
@@ -163,7 +184,19 @@ pub fn spawn_user(entry: u64, stack: u64, pml4: u64) -> Option<usize> {
 
 pub fn init() {
     unsafe {
+        let mut cr0: u64;
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+        cr0 &= !(1 << 2); // Clear EM
+        cr0 |= 1 << 1; // Set MP
+        asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack, preserves_flags));
+
+        let mut cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+        cr4 |= (1 << 9) | (1 << 10); // Set OSFXSR | OSXMMEXCPT
+        asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
+
         TASKS[0].state = TaskState::Running;
+        TASKS[0].fpu = FpuState::default_state();
         TASKS[0].pml4 = mem::AddressSpace::current().pml4_phys;
         KERNEL_PML4 = TASKS[0].pml4;
         CURRENT_TASK = 0;
@@ -196,6 +229,7 @@ fn spawn_in(entry: fn(), pml4: u64) -> Option<usize> {
                         rsp: rsp as u64,
                         ..Context::empty()
                     },
+                    fpu: FpuState::default_state(),
                     entry: Some(entry),
                     pml4,
                     exit_code: 0,
@@ -255,6 +289,11 @@ fn schedule() {
             PENDING_FREE = 0;
             mem::AddressSpace { pml4_phys: pml4 }.destroy();
         }
+
+        let old_fpu = core::ptr::addr_of_mut!(TASKS[prev].fpu.data);
+        let new_fpu = core::ptr::addr_of!(TASKS[next].fpu.data);
+        asm!("fxsave64 [{}]", in(reg) old_fpu, options(nostack, preserves_flags));
+        asm!("fxrstor64 [{}]", in(reg) new_fpu, options(nostack, preserves_flags));
 
         let old_ctx = core::ptr::addr_of_mut!(TASKS[prev].ctx);
         let new_ctx = core::ptr::addr_of!(TASKS[next].ctx);
