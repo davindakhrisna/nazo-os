@@ -657,6 +657,10 @@ fn test_address_space() {
         core::arch::asm!("cli", options(nomem, nostack));
     }
     yield_now();
+    while !is_finished(id) {
+        yield_now();
+    }
+    let _ = wait_for(id);
     unsafe {
         core::arch::asm!("sti", options(nomem, nostack));
     }
@@ -668,6 +672,4 @@ fn test_address_space() {
         pml4,
         if value == 0xa5 { "ok" } else { "GAGAL" }
     );
-
-    space.destroy();
 }
