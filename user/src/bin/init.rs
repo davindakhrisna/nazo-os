@@ -175,7 +175,14 @@ fn main() {
     }
     user::println!("init: sync {:?}", user::sync());
 
-    if user::open("/poweroff", 0).is_ok() {
+    let poweroff = match user::open("/poweroff", 0) {
+        Ok(fd) => {
+            let _ = user::close(fd);
+            true
+        }
+        Err(_) => false,
+    };
+    if poweroff {
         match user::spawn("/boom") {
             Ok(pid) => {
                 let code = user::wait(pid).unwrap_or(u64::MAX);
