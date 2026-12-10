@@ -46,6 +46,9 @@ jobs:
           path: .cache/limine
           key: limine-${{ hashFiles('scripts/run.sh') }}
 
+      - name: Unit tests
+        run: cargo test -p shared
+
       - name: Format
         run: cargo fmt --all --check
 
