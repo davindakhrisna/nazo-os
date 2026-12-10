@@ -1,3 +1,373 @@
-//! Task dan scheduling (M2).
+//! Task dan scheduling round-robin (M2).
 //!
-//! Belum diisi: kernel halt setelah boot untuk sekarang.
+//! Mengelola thread kernel dengan context switch kooperatif (`yield_now`)
+//! maupun preemptive dari timer IRQ0 (`on_timer_tick`), serta idle thread
+//! saat runqueue kosong.
+
+use core::arch::naked_asm;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use crate::mem;
+use crate::println;
+
+pub const MAX_TASKS: usize = 16;
+const STACK_SIZE: usize = 16 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskState {
+    Unused,
+    Ready,
+    Running,
+    Blocked,
+    Dead,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Context {
+    rsp: u64,
+    rbp: u64,
+    rbx: u64,
+    r12: u64,
+    r13: u64,
+    r14: u64,
+    r15: u64,
+}
+
+impl Context {
+    const fn empty() -> Self {
+        Self {
+            rsp: 0,
+            rbp: 0,
+            rbx: 0,
+            r12: 0,
+            r13: 0,
+            r14: 0,
+            r15: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Task {
+    state: TaskState,
+    ctx: Context,
+    entry: Option<fn()>,
+    pml4: u64,
+    exit_code: u64,
+    waiting_for: usize,
+}
+
+impl Task {
+    const fn empty() -> Self {
+        Self {
+            state: TaskState::Unused,
+            ctx: Context::empty(),
+            entry: None,
+            pml4: 0,
+            exit_code: 0,
+            waiting_for: 0,
+        }
+    }
+}
+
+static mut TASKS: [Task; MAX_TASKS] = [Task::empty(); MAX_TASKS];
+static mut USER_ENTRY: [u64; MAX_TASKS] = [0; MAX_TASKS];
+static mut USER_STACK: [u64; MAX_TASKS] = [0; MAX_TASKS];
+static mut STACKS: [[u8; STACK_SIZE]; MAX_TASKS] = [[0; STACK_SIZE]; MAX_TASKS];
+static mut CURRENT_TASK: usize = 0;
+static SCHEDULER_READY: AtomicBool = AtomicBool::new(false);
+static CONTEXT_SWITCHES: AtomicU64 = AtomicU64::new(0);
+
+#[unsafe(naked)]
+unsafe extern "C" fn switch_context(_old: *mut Context, _new: *const Context) {
+    naked_asm!(
+        "mov [rdi + 0x00], rsp",
+        "mov [rdi + 0x08], rbp",
+        "mov [rdi + 0x10], rbx",
+        "mov [rdi + 0x18], r12",
+        "mov [rdi + 0x20], r13",
+        "mov [rdi + 0x28], r14",
+        "mov [rdi + 0x30], r15",
+        "mov rsp, [rsi + 0x00]",
+        "mov rbp, [rsi + 0x08]",
+        "mov rbx, [rsi + 0x10]",
+        "mov r12, [rsi + 0x18]",
+        "mov r13, [rsi + 0x20]",
+        "mov r14, [rsi + 0x28]",
+        "mov r15, [rsi + 0x30]",
+        "ret",
+    );
+}
+
+extern "C" fn task_trampoline() -> ! {
+    let entry = unsafe {
+        let id = CURRENT_TASK;
+        TASKS[id].entry
+    };
+    if let Some(func) = entry {
+        func();
+    }
+    exit_current(0);
+}
+
+fn user_trampoline() {
+    let (entry, stack) = unsafe {
+        let id = CURRENT_TASK;
+        (USER_ENTRY[id], USER_STACK[id])
+    };
+    unsafe {
+        crate::cpu::enter_user(entry, stack);
+    }
+}
+
+/// Membuat task yang langsung masuk CPL 3 pada address space `pml4`.
+pub fn spawn_user(entry: u64, stack: u64, pml4: u64) -> Option<usize> {
+    let id = spawn_in(user_trampoline, pml4)?;
+    unsafe {
+        USER_ENTRY[id] = entry;
+        USER_STACK[id] = stack;
+    }
+    Some(id)
+}
+
+/// Menginisialisasi scheduler dengan Task 0 sebagai idle/boot thread.
+pub fn init() {
+    unsafe {
+        TASKS[0].state = TaskState::Running;
+        TASKS[0].pml4 = mem::AddressSpace::current().pml4_phys;
+        CURRENT_TASK = 0;
+    }
+    SCHEDULER_READY.store(true, Ordering::Release);
+    println!(
+        "task: scheduler initialized (round-robin, max {} tasks)",
+        MAX_TASKS
+    );
+    test_address_space();
+}
+
+/// Membuat thread kernel baru dan memasukkannya ke runqueue (`Ready`).
+#[allow(dead_code)]
+pub fn spawn(entry: fn()) -> Option<usize> {
+    spawn_in(entry, mem::AddressSpace::current().pml4_phys)
+}
+
+fn spawn_in(entry: fn(), pml4: u64) -> Option<usize> {
+    unsafe {
+        for id in 1..MAX_TASKS {
+            if matches!(TASKS[id].state, TaskState::Unused | TaskState::Dead) {
+                let stack_top = core::ptr::addr_of!(STACKS[id]) as u64 + STACK_SIZE as u64;
+                // Taruh alamat `task_trampoline` di puncak stack untuk `ret` dari `switch_context`.
+                let rsp = (stack_top - 8) as *mut u64;
+                *rsp = task_trampoline as *const () as u64;
+
+                TASKS[id] = Task {
+                    state: TaskState::Ready,
+                    ctx: Context {
+                        rsp: rsp as u64,
+                        ..Context::empty()
+                    },
+                    entry: Some(entry),
+                    pml4,
+                    exit_code: 0,
+                    waiting_for: 0,
+                };
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+fn schedule() {
+    if !SCHEDULER_READY.load(Ordering::Acquire) {
+        return;
+    }
+
+    unsafe {
+        let prev = CURRENT_TASK;
+        let mut next = None;
+
+        // Cari task berikutnya yang `Ready` secara round-robin (selain idle task 0).
+        for offset in 1..=MAX_TASKS {
+            let candidate = (prev + offset) % MAX_TASKS;
+            if candidate != 0 && TASKS[candidate].state == TaskState::Ready {
+                next = Some(candidate);
+                break;
+            }
+        }
+
+        // Jika tidak ada task worker yang `Ready`, jalankan idle thread (Task 0).
+        let next = next.unwrap_or(0);
+        if next == prev {
+            return;
+        }
+
+        if TASKS[prev].state == TaskState::Running {
+            TASKS[prev].state = TaskState::Ready;
+        }
+        TASKS[next].state = TaskState::Running;
+        CURRENT_TASK = next;
+        CONTEXT_SWITCHES.fetch_add(1, Ordering::Relaxed);
+
+        let next_rsp0 = core::ptr::addr_of!(STACKS[next]) as u64 + STACK_SIZE as u64;
+        crate::cpu::set_kernel_stack(next_rsp0);
+
+        let next_pml4 = TASKS[next].pml4;
+        if next_pml4 != 0 && next_pml4 != mem::AddressSpace::current().pml4_phys {
+            mem::AddressSpace {
+                pml4_phys: next_pml4,
+            }
+            .activate();
+        }
+
+        let old_ctx = core::ptr::addr_of_mut!(TASKS[prev].ctx);
+        let new_ctx = core::ptr::addr_of!(TASKS[next].ctx);
+        switch_context(old_ctx, new_ctx);
+    }
+}
+
+/// Menyerahkan CPU secara sukarela ke task berikutnya.
+#[allow(dead_code)]
+pub fn yield_now() {
+    schedule();
+}
+
+/// Benar kalau task sudah selesai (atau belum pernah dipakai).
+pub fn is_finished(id: usize) -> bool {
+    id < MAX_TASKS && unsafe { matches!(TASKS[id].state, TaskState::Dead | TaskState::Unused) }
+}
+
+/// Dipanggil dari handler timer IRQ0 untuk penjadwalan preemptive.
+pub fn on_timer_tick() {
+    schedule();
+}
+
+/// Menandai task saat ini selesai (`Dead`), membangunkan task yang menunggu,
+/// lalu berpindah ke task lain.
+pub fn exit_current(code: u64) -> ! {
+    unsafe {
+        let id = CURRENT_TASK;
+        TASKS[id].state = TaskState::Dead;
+        TASKS[id].exit_code = code;
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        for waiter in (*tasks).iter_mut() {
+            if waiter.waiting_for == id && waiter.state == TaskState::Blocked {
+                waiter.waiting_for = 0;
+                waiter.state = TaskState::Ready;
+            }
+        }
+    }
+    schedule();
+    crate::cpu::halt_loop()
+}
+
+pub fn current_id() -> usize {
+    unsafe { CURRENT_TASK }
+}
+
+pub fn pml4_of(id: usize) -> u64 {
+    unsafe { TASKS[id].pml4 }
+}
+
+pub fn set_pml4(id: usize, pml4: u64) {
+    unsafe {
+        TASKS[id].pml4 = pml4;
+    }
+}
+
+/// Menunggu `pid` selesai dan mengembalikan kode keluarnya.
+/// `None` kalau pid tidak dikenal.
+pub fn wait_for(pid: usize) -> Option<u64> {
+    if pid >= MAX_TASKS {
+        return None;
+    }
+    unsafe {
+        match TASKS[pid].state {
+            TaskState::Unused => return None,
+            TaskState::Dead => return Some(TASKS[pid].exit_code),
+            _ => {}
+        }
+        let me = CURRENT_TASK;
+        TASKS[me].waiting_for = pid;
+        TASKS[me].state = TaskState::Blocked;
+    }
+    schedule();
+    unsafe { Some(TASKS[pid].exit_code) }
+}
+
+#[allow(dead_code)]
+pub fn block_current() {
+    unsafe {
+        TASKS[CURRENT_TASK].state = TaskState::Blocked;
+    }
+    schedule();
+}
+
+#[allow(dead_code)]
+pub fn unblock(id: usize) {
+    if id < MAX_TASKS {
+        unsafe {
+            if TASKS[id].state == TaskState::Blocked {
+                TASKS[id].state = TaskState::Ready;
+            }
+        }
+    }
+}
+
+/// Mengembalikan total jumlah context switch yang telah terjadi.
+#[allow(dead_code)]
+pub fn context_switches() -> u64 {
+    CONTEXT_SWITCHES.load(Ordering::Relaxed)
+}
+
+fn user_space_probe() {
+    const VIRT: u64 = 0x40_0000;
+    let value = unsafe { (VIRT as *const u8).read_volatile() };
+    unsafe {
+        (VIRT as *mut u8).write_volatile(0xa5);
+    }
+    println!(
+        "task: probe berjalan di address space sendiri (baca 0x{:x}, tulis 0xa5)",
+        value
+    );
+}
+
+fn test_address_space() {
+    const VIRT: u64 = 0x40_0000;
+    let Some(mut space) = mem::AddressSpace::new_user() else {
+        return;
+    };
+    let Ok(frame) = space.map_user(VIRT, mem::flags::PRESENT | mem::flags::WRITABLE) else {
+        space.destroy();
+        return;
+    };
+
+    unsafe {
+        mem::phys_to_virt(frame).write_volatile(0x5a);
+    }
+
+    let pml4 = space.pml4_phys;
+    let Some(id) = spawn_in(user_space_probe, pml4) else {
+        space.destroy();
+        return;
+    };
+
+    unsafe {
+        core::arch::asm!("cli", options(nomem, nostack));
+    }
+    yield_now();
+    unsafe {
+        core::arch::asm!("sti", options(nomem, nostack));
+    }
+
+    let value = unsafe { mem::phys_to_virt(frame).read_volatile() };
+    println!(
+        "task: uji cr3 task {} (pml4 0x{:x}) {}",
+        id,
+        pml4,
+        if value == 0xa5 { "ok" } else { "GAGAL" }
+    );
+
+    space.destroy();
+}

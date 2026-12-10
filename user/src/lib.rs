@@ -1,23 +1,193 @@
-//! System library Ring 3 kecil.
+//! System library Ring 3.
 //!
-//! Program memanggil `user::entry!(main)` untuk mendapat `_start`; sisanya
-//! lewat `int 0x80` ke kernel.
+//! Program user memakai `user::entry!(main)` untuk mendapat `_start`, lalu
+//! memanggil pembungkus di sini. ABI syscall: nomor di `rax`, argumen di
+//! `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, hasil di `rax`; nilai negatif
+//! berarti `Errno`.
 
 #![no_std]
 
+pub mod calc;
+pub mod help;
+
 use core::fmt::{self, Write};
 
-pub use shared::{FD_STDERR, FD_STDOUT, SYS_EXIT, SYS_WRITE};
+pub use shared::{
+    Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETPID,
+    SYS_OPEN, SYS_READ, SYS_WAIT, SYS_WRITE, SysResult,
+};
 
-/// write(2) dengan nilai balik mentah (nilai negatif berarti error).
-pub fn write(fd: u64, buffer: &[u8]) -> u64 {
-    // Keamanan: int 0x80 adalah gate syscall kernel.
-    unsafe { syscall3(SYS_WRITE, fd, buffer.as_ptr() as u64, buffer.len() as u64) }
+fn decode(raw: u64) -> SysResult {
+    match raw as i64 {
+        value if value >= 0 => Ok(raw),
+        -1 => Err(Errno::InvalidArgument),
+        -2 => Err(Errno::NotFound),
+        -3 => Err(Errno::NotSupported),
+        -4 => Err(Errno::OutOfMemory),
+        -5 => Err(Errno::BadFileDescriptor),
+        -6 => Err(Errno::PermissionDenied),
+        _ => Err(Errno::InvalidArgument),
+    }
+}
+
+pub fn syscall0(number: u64) -> SysResult {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    decode(result)
+}
+
+pub fn syscall1(number: u64, a: u64) -> SysResult {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") a,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    decode(result)
+}
+
+pub fn syscall2(number: u64, a: u64, b: u64) -> SysResult {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") a,
+            in("rsi") b,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    decode(result)
+}
+
+pub fn syscall3(number: u64, a: u64, b: u64, c: u64) -> SysResult {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") a,
+            in("rsi") b,
+            in("rdx") c,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    decode(result)
+}
+
+pub fn syscall4(number: u64, a: u64, b: u64, c: u64, d: u64) -> SysResult {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") a,
+            in("rsi") b,
+            in("rdx") c,
+            in("r10") d,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    decode(result)
+}
+
+pub fn syscall5(number: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> SysResult {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") a,
+            in("rsi") b,
+            in("rdx") c,
+            in("r10") d,
+            in("r8") e,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    decode(result)
+}
+
+pub fn syscall6(number: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> SysResult {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") a,
+            in("rsi") b,
+            in("rdx") c,
+            in("r10") d,
+            in("r8") e,
+            in("r9") f,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    decode(result)
+}
+
+pub fn write(fd: u64, buffer: &[u8]) -> SysResult {
+    syscall3(SYS_WRITE, fd, buffer.as_ptr() as u64, buffer.len() as u64)
+}
+
+pub fn read(fd: u64, buffer: &mut [u8]) -> SysResult {
+    syscall3(
+        SYS_READ,
+        fd,
+        buffer.as_mut_ptr() as u64,
+        buffer.len() as u64,
+    )
+}
+
+pub fn open(path: &str, flags: u64) -> SysResult {
+    syscall3(SYS_OPEN, path.as_ptr() as u64, path.len() as u64, flags)
+}
+
+pub fn close(fd: u64) -> SysResult {
+    syscall1(SYS_CLOSE, fd)
+}
+
+pub fn brk(addr: u64) -> SysResult {
+    syscall1(SYS_BRK, addr)
+}
+
+pub fn exec(path: &str) -> SysResult {
+    syscall2(SYS_EXEC, path.as_ptr() as u64, path.len() as u64)
+}
+
+pub fn wait(pid: u64) -> SysResult {
+    syscall1(SYS_WAIT, pid)
+}
+
+pub fn getpid() -> SysResult {
+    syscall0(SYS_GETPID)
 }
 
 pub fn exit(code: u64) -> ! {
-    // Keamanan: int 0x80 adalah gate syscall kernel; exit tidak kembali.
-    unsafe { syscall1(SYS_EXIT, code) };
+    let _ = syscall1(SYS_EXIT, code);
     halt()
 }
 
@@ -33,7 +203,7 @@ struct Writer {
 
 impl Write for Writer {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        write(self.fd, text.as_bytes());
+        let _ = write(self.fd, text.as_bytes());
         Ok(())
     }
 }
@@ -41,40 +211,6 @@ impl Write for Writer {
 pub fn _print(fd: u64, args: fmt::Arguments<'_>) {
     let mut writer = Writer { fd };
     let _ = writer.write_fmt(args);
-}
-
-#[inline]
-unsafe fn syscall1(number: u64, a: u64) -> u64 {
-    let result: u64;
-    // Keamanan: pemanggil adalah wrapper syscall.
-    unsafe {
-        core::arch::asm!(
-            "int 0x80",
-            inlateout("rax") number => result,
-            in("rdi") a,
-            lateout("rcx") _,
-            lateout("r11") _,
-        );
-    }
-    result
-}
-
-#[inline]
-unsafe fn syscall3(number: u64, a: u64, b: u64, c: u64) -> u64 {
-    let result: u64;
-    // Keamanan: pemanggil adalah wrapper syscall.
-    unsafe {
-        core::arch::asm!(
-            "int 0x80",
-            inlateout("rax") number => result,
-            in("rdi") a,
-            in("rsi") b,
-            in("rdx") c,
-            lateout("rcx") _,
-            lateout("r11") _,
-        );
-    }
-    result
 }
 
 #[macro_export]
@@ -118,6 +254,7 @@ macro_rules! entry {
     };
 }
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     halt()
