@@ -33,3 +33,7 @@ path = "src/bin/sysinfo.rs"
 [[bin]]
 name = "ls"
 path = "src/bin/ls.rs"
+
+[[bin]]
+name = "htop"
+path = "src/bin/htop.rs"
