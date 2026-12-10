@@ -21,7 +21,7 @@ pub fn stream_to_stdout<S: ByteSource>(source: &mut S) -> u64 {
         match source.read_chunk(&mut buf) {
             Ok(0) => return 0,
             Ok(n) => {
-                write(FD_STDOUT, &buf[..n]);
+                let _ = write(FD_STDOUT, &buf[..n]);
             }
             Err(msg) => {
                 eprint!("cat: {}\n", msg);

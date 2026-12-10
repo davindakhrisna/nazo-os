@@ -1,3 +1,203 @@
-//! Entry dan dispatch system call (M3).
+//! Entry dan dispatch system call lewat gate `int 0x80` (M3).
 //!
-//! Belum diisi: program user belum dijalankan.
+//! ABI: nomor syscall di `rax`, argumen di `rdi`, `rsi`, `rdx`, nilai balik
+//! di `rax` (negatif berarti `Errno`).
+
+use core::arch::asm;
+
+use shared::{
+    Errno, FD_STDERR, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETPID, SYS_OPEN,
+    SYS_READ, SYS_WAIT, SYS_WRITE,
+};
+
+use crate::console;
+use crate::println;
+
+pub const VECTOR: usize = 0x80;
+const MAX_WRITE: u64 = 64 * 1024;
+
+#[repr(C)]
+pub struct Frame {
+    pub rax: u64,
+    pub rbx: u64,
+    pub rcx: u64,
+    pub rdx: u64,
+    pub rsi: u64,
+    pub rdi: u64,
+    pub rbp: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub r10: u64,
+    pub r11: u64,
+    pub r12: u64,
+    pub r13: u64,
+    pub r14: u64,
+    pub r15: u64,
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+
+unsafe extern "C" {
+    fn isr_syscall();
+}
+
+core::arch::global_asm!(
+    r#"
+    .section .text
+    .globl isr_syscall
+isr_syscall:
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push rbx
+    push rax
+    mov rbx, rsp
+    mov rdi, rsp
+    and rsp, -16
+    call {dispatch}
+    mov rsp, rbx
+    mov [rsp], rax
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    iretq
+    "#,
+    dispatch = sym dispatch
+);
+
+extern "C" fn dispatch(frame: *mut Frame) -> u64 {
+    let frame = unsafe { &mut *frame };
+    match frame.rax {
+        SYS_WRITE => sys_write(frame.rdi, frame.rsi, frame.rdx, frame.cs),
+        SYS_EXIT => sys_exit(frame.rdi, frame.cs),
+        SYS_GETPID => crate::task::current_id() as u64,
+        SYS_WAIT => match crate::task::wait_for(frame.rdi as usize) {
+            Some(code) => code,
+            None => errno(Errno::NotFound),
+        },
+        SYS_EXEC => sys_exec(frame, frame.rdi, frame.rsi),
+        SYS_BRK | SYS_OPEN | SYS_READ | SYS_CLOSE => errno(Errno::NotSupported),
+        _ => errno(Errno::InvalidArgument),
+    }
+}
+
+fn errno(err: Errno) -> u64 {
+    err as i64 as u64
+}
+
+fn sys_write(fd: u64, buf: u64, len: u64, cs: u64) -> u64 {
+    if fd != FD_STDOUT && fd != FD_STDERR {
+        return errno(Errno::BadFileDescriptor);
+    }
+    if len > MAX_WRITE {
+        return errno(Errno::InvalidArgument);
+    }
+    if len == 0 {
+        return 0;
+    }
+    if cs & 0x3 == 0x3 && buf >= 0x0000_8000_0000_0000 {
+        return errno(Errno::InvalidArgument);
+    }
+
+    let bytes = unsafe { core::slice::from_raw_parts(buf as *const u8, len as usize) };
+    console::write_bytes(bytes);
+    len
+}
+
+fn sys_exec(frame: &mut Frame, ptr: u64, len: u64) -> u64 {
+    if len == 0 || len > 256 || (frame.cs & 0x3 == 0x3 && ptr >= 0x0000_8000_0000_0000) {
+        return errno(Errno::InvalidArgument);
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
+    let Ok(path) = core::str::from_utf8(bytes) else {
+        return errno(Errno::InvalidArgument);
+    };
+    match crate::elf::exec(frame, path) {
+        Ok(()) => 0,
+        Err(err) => errno(err),
+    }
+}
+
+fn sys_exit(code: u64, cs: u64) -> u64 {
+    if cs & 0x3 == 0x3 {
+        println!("user: exit({})", code);
+        crate::task::exit_current(code)
+    } else {
+        println!("syscall: exit({}) dari kernel", code);
+        crate::cpu::halt_loop()
+    }
+}
+
+pub fn init() {
+    crate::cpu::install_syscall_gate(isr_syscall as *const () as u64);
+
+    let message = b"syscall: hai dari int 0x80\n";
+    let written = syscall3(
+        SYS_WRITE,
+        FD_STDOUT,
+        message.as_ptr() as u64,
+        message.len() as u64,
+    );
+    let invalid = syscall1(0xdead_beef, 0);
+    println!(
+        "syscall: gate 0x80 siap (write={} byte, nomor tak dikenal={:#x})",
+        written, invalid
+    );
+}
+
+fn syscall1(number: u64, a: u64) -> u64 {
+    let result: u64;
+    unsafe {
+        asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") a,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    result
+}
+
+fn syscall3(number: u64, a: u64, b: u64, c: u64) -> u64 {
+    let result: u64;
+    unsafe {
+        asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") a,
+            in("rsi") b,
+            in("rdx") c,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    result
+}
