@@ -76,6 +76,7 @@ struct Task {
     exit_code: u64,
     waiting_for: usize,
     fds: [Fd; MAX_FDS],
+    brk: u64,
 }
 
 impl Task {
@@ -88,6 +89,7 @@ impl Task {
             exit_code: 0,
             waiting_for: 0,
             fds: [Fd::empty(); MAX_FDS],
+            brk: 0,
         }
     }
 }
@@ -194,6 +196,7 @@ fn spawn_in(entry: fn(), pml4: u64) -> Option<usize> {
                     exit_code: 0,
                     waiting_for: 0,
                     fds: [Fd::empty(); MAX_FDS],
+                    brk: 0,
                 };
                 return Some(id);
             }
@@ -331,6 +334,16 @@ pub fn fd_read(fd: u64, buf: &mut [u8]) -> Result<usize, Errno> {
         buf[..take].copy_from_slice(&entry.data[entry.offset..entry.offset + take]);
         entry.offset += take;
         Ok(take)
+    }
+}
+
+pub fn brk_of(id: usize) -> u64 {
+    unsafe { TASKS[id].brk }
+}
+
+pub fn set_brk(id: usize, value: u64) {
+    unsafe {
+        TASKS[id].brk = value;
     }
 }
 
