@@ -229,6 +229,45 @@ impl FrameAllocator {
         }
     }
 
+    pub fn alloc_frames(&mut self, count: usize) -> Option<u64> {
+        if count == 0 || self.free_frames < count {
+            return None;
+        }
+
+        let start = self.next_hint;
+        for base in [start, 0] {
+            let end = if base == start {
+                self.max_frames
+            } else {
+                start
+            };
+            let mut run = 0usize;
+            let mut first = 0usize;
+            for frame in base..end {
+                if self.is_used(frame) {
+                    run = 0;
+                } else {
+                    if run == 0 {
+                        first = frame;
+                    }
+                    run += 1;
+                    if run == count {
+                        for index in first..first + count {
+                            self.set_used(index);
+                        }
+                        self.free_frames -= count;
+                        self.next_hint = (first + count) % self.max_frames;
+                        return Some((first as u64) * PAGE_SIZE);
+                    }
+                }
+            }
+            if base == 0 {
+                break;
+            }
+        }
+        None
+    }
+
     pub fn alloc_frame(&mut self) -> Option<u64> {
         if self.free_frames == 0 {
             return None;
@@ -281,6 +320,10 @@ pub fn alloc_frame() -> Option<u64> {
 
 pub fn alloc_zeroed_frame() -> Option<u64> {
     FRAME_ALLOCATOR.lock().alloc_zeroed_frame()
+}
+
+pub fn alloc_frames(count: usize) -> Option<u64> {
+    FRAME_ALLOCATOR.lock().alloc_frames(count)
 }
 
 pub fn free_frame(phys: u64) {
