@@ -1,0 +1,76 @@
+name: ISO
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: iso-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  iso:
+    name: build ISO
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ISO tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xorriso build-essential qemu-system-x86
+          xorriso --version | head -n1
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache Limine
+        uses: actions/cache@v4
+        with:
+          path: .cache/limine
+          key: limine-${{ hashFiles('scripts/run.sh') }}
+
+      - name: Build ISO
+        run: ./scripts/iso.sh
+
+      - name: Boot ISO smoke test
+        run: |
+          set +e
+          timeout 60 qemu-system-x86_64 -m 512M -display none -no-reboot \
+            -cdrom nazo-os.iso -serial file:iso.log
+          grep -aE "nazo-os shell|nazo>" iso.log
+
+      - name: Upload ISO artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nazo-os-iso
+          path: nazo-os.iso
+          if-no-files-found: error
+
+      - name: Publish experimental release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f experimental "$GITHUB_SHA"
+          git push -f origin refs/tags/experimental
+          if ! gh release view experimental >/dev/null 2>&1; then
+            gh release create experimental \
+              --verify-tag \
+              --prerelease \
+              --title "nazo-os experimental" \
+              --notes "ISO experimental, mengikuti branch main. Diperbarui otomatis oleh CI."
+          fi
+          gh release upload experimental nazo-os.iso --clobber
+          gh release edit experimental --notes "ISO experimental, mengikuti branch main. Commit `$GITHUB_SHA`. Diperbarui otomatis oleh CI."

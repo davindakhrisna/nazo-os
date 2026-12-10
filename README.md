@@ -44,6 +44,21 @@ Dengan Nix: `nix develop`, lalu perintah yang sama seperti Linux.
 | `RELEASE` | `1` | `0` untuk build debug |
 | `SMOKE_TIMEOUT` | `40` | batas detik smoke test |
 
+## ISO (VMware / VirtualBox)
+
+```bash
+./scripts/iso.sh                        # hasil: nazo-os.iso (hybrid BIOS + UEFI)
+ISO_OUT=/tmp/nazo-os.iso ./scripts/iso.sh
+```
+
+Butuh `xorriso` serta `make`/`cc` (host tool Limine dibangun otomatis). ISO hybrid bisa
+diboot di BIOS maupun UEFI; di VMware/VirtualBox cukup lampirkan ISO ke VM (aktifkan EFI
+di setting VM untuk mode UEFI).
+
+CI membangun ISO di setiap PR (artefak `nazo-os-iso`). Setiap push ke `main`, CI
+memperbarui tag `experimental` dan mengunggah ISO ke release prerelease `experimental`;
+release stabil/lain tidak disentuh.
+
 Keluaran serial yang diharapkan (alamat tergantung firmware dan QEMU):
 
 ```text
