@@ -270,6 +270,7 @@ fn read_u32(space: &AddressSpace, virt: u64) -> u32 {
 }
 
 pub fn init() {
+    let base_free = crate::mem::frame_stats().free;
     let Some(data) = crate::fs::find(PATH_INIT) else {
         println!("elf: {} tidak ada di ramfs", PATH_INIT);
         return;
@@ -320,11 +321,14 @@ pub fn init() {
         core::arch::asm!("sti", options(nomem, nostack));
     }
     println!("elf: task user {} selesai di Ring 3", id);
-    let final_pml4 = crate::task::pml4_of(id);
-    AddressSpace {
-        pml4_phys: final_pml4,
-    }
-    .destroy();
+    let freed = crate::mem::frame_stats().free;
+    println!(
+        "elf: cleanup PID {} frame bebas {} (awal {} delta {})",
+        id,
+        freed,
+        base_free,
+        freed as isize - base_free as isize
+    );
 }
 
 pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared::Errno> {

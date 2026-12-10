@@ -101,6 +101,8 @@ impl Task {
 
 static mut TASKS: [Task; MAX_TASKS] = [Task::empty(); MAX_TASKS];
 static mut INIT_TASK: usize = usize::MAX;
+static mut KERNEL_PML4: u64 = 0;
+static mut PENDING_FREE: u64 = 0;
 static mut USER_ENTRY: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut USER_STACK: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut STACKS: [[u8; STACK_SIZE]; MAX_TASKS] = [[0; STACK_SIZE]; MAX_TASKS];
@@ -163,6 +165,7 @@ pub fn init() {
     unsafe {
         TASKS[0].state = TaskState::Running;
         TASKS[0].pml4 = mem::AddressSpace::current().pml4_phys;
+        KERNEL_PML4 = TASKS[0].pml4;
         CURRENT_TASK = 0;
     }
     SCHEDULER_READY.store(true, Ordering::Release);
@@ -247,6 +250,12 @@ fn schedule() {
             .activate();
         }
 
+        if PENDING_FREE != 0 && PENDING_FREE != next_pml4 && PENDING_FREE != KERNEL_PML4 {
+            let pml4 = PENDING_FREE;
+            PENDING_FREE = 0;
+            mem::AddressSpace { pml4_phys: pml4 }.destroy();
+        }
+
         let old_ctx = core::ptr::addr_of_mut!(TASKS[prev].ctx);
         let new_ctx = core::ptr::addr_of!(TASKS[next].ctx);
         switch_context(old_ctx, new_ctx);
@@ -266,9 +275,28 @@ pub fn on_timer_tick() {
     schedule();
 }
 
+fn release_fds(id: usize) {
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        for fd in (*tasks)[id].fds.iter_mut() {
+            if fd.used {
+                if let FdKind::Pipe { pipe, read } = fd.kind {
+                    crate::pipe::close(pipe, read);
+                }
+                *fd = Fd::empty();
+            }
+        }
+    }
+}
+
 pub fn exit_current(code: u64) -> ! {
     unsafe {
         let id = CURRENT_TASK;
+        release_fds(id);
+        let pml4 = TASKS[id].pml4;
+        if pml4 != 0 && KERNEL_PML4 != 0 && pml4 != KERNEL_PML4 {
+            PENDING_FREE = pml4;
+        }
         TASKS[id].state = TaskState::Dead;
         TASKS[id].exit_code = code;
         if INIT_TASK == id {
