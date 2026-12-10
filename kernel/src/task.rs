@@ -172,6 +172,9 @@ fn schedule() {
         CURRENT_TASK = next;
         CONTEXT_SWITCHES.fetch_add(1, Ordering::Relaxed);
 
+        let next_rsp0 = core::ptr::addr_of!(STACKS[next]) as u64 + STACK_SIZE as u64;
+        crate::cpu::set_kernel_stack(next_rsp0);
+
         let old_ctx = core::ptr::addr_of_mut!(TASKS[prev].ctx);
         let new_ctx = core::ptr::addr_of!(TASKS[next].ctx);
         switch_context(old_ctx, new_ctx);

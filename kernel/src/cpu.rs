@@ -39,9 +39,10 @@ static mut TSS: Tss = Tss {
     iomap_base: core::mem::size_of::<Tss>() as u16,
 };
 
-/// Stack darurat 16 KiB (IST1) khusus untuk Double Fault (#DF).
+/// Stack darurat 16 KiB (IST1) khusus untuk Double Fault (#DF) dan (IST2) untuk NMI.
 const DF_STACK_SIZE: usize = 16 * 1024;
 static mut DF_STACK: [u8; DF_STACK_SIZE] = [0; DF_STACK_SIZE];
+static mut NMI_STACK: [u8; DF_STACK_SIZE] = [0; DF_STACK_SIZE];
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
@@ -112,7 +113,9 @@ struct ExceptionFrame {
 fn init_tss() {
     unsafe {
         let df_stack_top = core::ptr::addr_of!(DF_STACK) as u64 + DF_STACK_SIZE as u64;
-        TSS.ist[0] = df_stack_top; // IST1
+        let nmi_stack_top = core::ptr::addr_of!(NMI_STACK) as u64 + DF_STACK_SIZE as u64;
+        TSS.ist[0] = df_stack_top; // IST1 untuk Double Fault
+        TSS.ist[1] = nmi_stack_top; // IST2 untuk NMI
 
         let tss_base = core::ptr::addr_of!(TSS) as u64;
         let tss_limit = (core::mem::size_of::<Tss>() - 1) as u64;
@@ -129,9 +132,17 @@ fn init_tss() {
     }
 }
 
+/// Memperbarui `TSS.rsp0` dengan puncak stack kernel milik process yang sedang berjalan.
+pub fn set_kernel_stack(rsp0: u64) {
+    unsafe {
+        TSS.rsp[0] = rsp0;
+    }
+}
+
 fn init_idt() {
     unsafe {
         IDT[0] = IdtEntry::new(isr_de as *const () as u64, 0);
+        IDT[2] = IdtEntry::new(isr_nmi as *const () as u64, 2); // IST2 untuk NMI
         IDT[6] = IdtEntry::new(isr_ud as *const () as u64, 0);
         IDT[8] = IdtEntry::new(isr_df as *const () as u64, 1); // IST1 untuk Double Fault
         IDT[13] = IdtEntry::new(isr_gp as *const () as u64, 0);
@@ -156,6 +167,11 @@ fn init_idt() {
 #[unsafe(naked)]
 unsafe extern "C" fn isr_de() {
     naked_asm!("push 0", "push 0", "jmp {common}", common = sym exception_common);
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isr_nmi() {
+    naked_asm!("push 0", "push 2", "jmp {common}", common = sym exception_common);
 }
 
 #[unsafe(naked)]
@@ -295,6 +311,7 @@ unsafe extern "C" fn exception_common() {
 extern "C" fn exception_handler(frame: &ExceptionFrame) -> ! {
     let name = match frame.vector {
         0 => "#DE Divide Error",
+        2 => "NMI Non-Maskable Interrupt",
         6 => "#UD Invalid Opcode",
         8 => "#DF Double Fault",
         13 => "#GP General Protection Fault",
