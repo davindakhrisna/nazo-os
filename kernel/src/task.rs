@@ -390,6 +390,19 @@ pub fn on_timer_tick() {
     schedule();
 }
 
+pub fn reset_for_exec(id: usize) {
+    if id >= MAX_TASKS {
+        return;
+    }
+    release_fds(id);
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        (*tasks)[id].brk = 0;
+        (*tasks)[id].fpu = FpuState::default_state();
+        (*tasks)[id].waiting_for = 0;
+    }
+}
+
 fn release_fds(id: usize) {
     unsafe {
         let tasks = core::ptr::addr_of_mut!(TASKS);
