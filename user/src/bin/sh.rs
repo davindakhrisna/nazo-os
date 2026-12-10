@@ -99,7 +99,14 @@ fn parse_u64(text: &str) -> Option<u64> {
 }
 
 fn read_stdin_byte() -> Option<u8> {
-    None
+    let mut byte = [0u8; 1];
+    loop {
+        match user::read(user::FD_STDIN, &mut byte) {
+            Ok(0) => core::hint::spin_loop(),
+            Ok(_) => return Some(byte[0]),
+            Err(_) => return None,
+        }
+    }
 }
 
 fn read_line(buf: &mut LineBuffer) -> Option<&str> {
@@ -136,15 +143,27 @@ fn read_line(buf: &mut LineBuffer) -> Option<&str> {
     }
 }
 
-fn execute_builtin(cmd: &Command<'_>) -> Option<ExecOutcome> {
+fn execute_builtin(cmd: &Command<'_>, cwd: &mut user::path::Cwd) -> Option<ExecOutcome> {
     match cmd.name {
         "help" => {
             user::println!("Perintah bawaan nazo-os shell:");
             user::println!("  help          Tampilkan daftar perintah");
+            user::println!("  pwd           Tampilkan direktori kerja saat ini");
+            user::println!("  cd [path]     Pindah direktori kerja");
             user::println!("  echo [teks]   Cetak teks ke output");
             user::println!("  clear         Bersihkan layar terminal");
             user::println!("  exit [kode]   Keluar dari shell");
-            user::println!("Program eksternal (mis. htop) akan berjalan setelah exec/wait siap.");
+            Some(ExecOutcome::Continue)
+        }
+        "pwd" => {
+            user::println!("{}", cwd.pwd());
+            Some(ExecOutcome::Continue)
+        }
+        "cd" => {
+            let target = cmd.args_slice().first().copied().unwrap_or("/");
+            if let Err(err) = cwd.cd(target) {
+                user::eprint!("cd: gagal pindah ke '{}': {:?}\n", target, err);
+            }
             Some(ExecOutcome::Continue)
         }
         "echo" => {
@@ -174,20 +193,30 @@ fn execute_builtin(cmd: &Command<'_>) -> Option<ExecOutcome> {
 }
 
 fn execute_external(cmd: &Command<'_>) -> ExecOutcome {
-    user::println!(
-        "sh: perintah '{}' belum bisa dijalankan ({} argumen; exec/wait belum tersedia)",
-        cmd.name,
-        cmd.arg_count
-    );
+    match user::spawn(cmd.name) {
+        Ok(pid) => {
+            if let Err(err) = user::wait(pid) {
+                user::eprint!(
+                    "sh: gagal menunggu '{}' (pid {}): {:?}\n",
+                    cmd.name,
+                    pid,
+                    err
+                );
+            }
+        }
+        Err(err) => {
+            user::eprint!("sh: gagal menjalankan '{}': {:?}\n", cmd.name, err);
+        }
+    }
     ExecOutcome::Continue
 }
 
-fn run_line(line: &str) -> ExecOutcome {
+fn run_line(line: &str, cwd: &mut user::path::Cwd) -> ExecOutcome {
     let Some(cmd) = parse_command(line) else {
         return ExecOutcome::Continue;
     };
 
-    if let Some(outcome) = execute_builtin(&cmd) {
+    if let Some(outcome) = execute_builtin(&cmd, cwd) {
         return outcome;
     }
 
@@ -198,6 +227,7 @@ fn main() {
     user::println!("nazo-os shell (sh) v{}", env!("CARGO_PKG_VERSION"));
     user::println!("Ketik 'help' untuk daftar perintah.");
 
+    let mut cwd = user::path::Cwd::new();
     let mut line_buf = LineBuffer::new();
     loop {
         user::print!("{}", PROMPT);
@@ -209,7 +239,7 @@ fn main() {
             break;
         };
 
-        if let ExecOutcome::Exit(code) = run_line(line) {
+        if let ExecOutcome::Exit(code) = run_line(line, &mut cwd) {
             user::exit(code);
         }
     }

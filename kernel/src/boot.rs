@@ -41,6 +41,8 @@ static STACK: StackSizeRequest = StackSizeRequest::new(128 * 1024);
 
 #[unsafe(link_section = ".requests")]
 static ENTRY: EntryPointRequest = EntryPointRequest::new(crate::_start);
+
+#[unsafe(link_section = ".requests")]
 static CMDLINE: ExecutableCmdlineRequest = ExecutableCmdlineRequest::new();
 
 #[used]
