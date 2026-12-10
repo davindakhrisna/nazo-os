@@ -9,8 +9,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::mem;
 use crate::println;
+use shared::Errno;
 
 pub const MAX_TASKS: usize = 16;
+pub const MAX_FDS: usize = 8;
 const STACK_SIZE: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,23 @@ impl Context {
 }
 
 #[derive(Clone, Copy)]
+struct Fd {
+    data: &'static [u8],
+    offset: usize,
+    used: bool,
+}
+
+impl Fd {
+    const fn empty() -> Self {
+        Self {
+            data: &[],
+            offset: 0,
+            used: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Task {
     state: TaskState,
     ctx: Context,
@@ -56,6 +75,7 @@ struct Task {
     pml4: u64,
     exit_code: u64,
     waiting_for: usize,
+    fds: [Fd; MAX_FDS],
 }
 
 impl Task {
@@ -67,6 +87,7 @@ impl Task {
             pml4: 0,
             exit_code: 0,
             waiting_for: 0,
+            fds: [Fd::empty(); MAX_FDS],
         }
     }
 }
@@ -172,6 +193,7 @@ fn spawn_in(entry: fn(), pml4: u64) -> Option<usize> {
                     pml4,
                     exit_code: 0,
                     waiting_for: 0,
+                    fds: [Fd::empty(); MAX_FDS],
                 };
                 return Some(id);
             }
@@ -274,13 +296,66 @@ pub fn current_id() -> usize {
     unsafe { CURRENT_TASK }
 }
 
+/// Membuka berkas ramfs dan mengembalikan fd untuk task saat ini.
+pub fn fd_open(data: &'static [u8]) -> Result<u64, Errno> {
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        let fds = &mut (*tasks)[CURRENT_TASK].fds;
+        for (slot, fd) in fds.iter_mut().enumerate().skip(3) {
+            if !fd.used {
+                *fd = Fd {
+                    data,
+                    offset: 0,
+                    used: true,
+                };
+                return Ok(slot as u64);
+            }
+        }
+    }
+    Err(Errno::OutOfMemory)
+}
+
+pub fn fd_read(fd: u64, buf: &mut [u8]) -> Result<usize, Errno> {
+    let index = fd as usize;
+    if !(3..MAX_FDS).contains(&index) {
+        return Err(Errno::BadFileDescriptor);
+    }
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        let entry = &mut (*tasks)[CURRENT_TASK].fds[index];
+        if !entry.used {
+            return Err(Errno::BadFileDescriptor);
+        }
+        let remaining = entry.data.len().saturating_sub(entry.offset);
+        let take = remaining.min(buf.len());
+        buf[..take].copy_from_slice(&entry.data[entry.offset..entry.offset + take]);
+        entry.offset += take;
+        Ok(take)
+    }
+}
+
+pub fn fd_close(fd: u64) -> Result<(), Errno> {
+    let index = fd as usize;
+    if !(3..MAX_FDS).contains(&index) {
+        return Err(Errno::BadFileDescriptor);
+    }
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        let entry = &mut (*tasks)[CURRENT_TASK].fds[index];
+        if !entry.used {
+            return Err(Errno::BadFileDescriptor);
+        }
+        *entry = Fd::empty();
+    }
+    Ok(())
+}
+
 /// Menandai task sebagai PID 1 (`init`).
 pub fn mark_init(id: usize) {
     unsafe {
         INIT_TASK = id;
     }
 }
-
 pub fn pml4_of(id: usize) -> u64 {
     unsafe { TASKS[id].pml4 }
 }
