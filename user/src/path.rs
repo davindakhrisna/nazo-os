@@ -44,7 +44,11 @@ impl Cwd {
 }
 
 /// Menggabungkan `base` dan `target` lalu menormalisasi `.` dan `..` ke `out`.
-pub fn resolve_path(base: &str, target: &str, out: &mut [u8; MAX_PATH_LEN]) -> Result<usize, PathError> {
+pub fn resolve_path(
+    base: &str,
+    target: &str,
+    out: &mut [u8; MAX_PATH_LEN],
+) -> Result<usize, PathError> {
     let mut stack: [&str; MAX_COMPONENTS] = [""; MAX_COMPONENTS];
     let mut depth = 0usize;
 

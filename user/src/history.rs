@@ -132,7 +132,7 @@ mod tests {
         h.push("ls");
         h.push("cd /bin");
         h.push("cd /bin"); // duplikat berurutan diabaikan
-        h.push("   ");     // kosong diabaikan
+        h.push("   "); // kosong diabaikan
 
         assert_eq!(h.prev(), Some("cd /bin"));
         assert_eq!(h.prev(), Some("ls"));

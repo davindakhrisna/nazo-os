@@ -8,10 +8,10 @@
 #![no_std]
 
 pub mod calc;
-pub mod path;
-pub mod history;
-pub mod tui;
 pub mod help;
+pub mod history;
+pub mod path;
+pub mod tui;
 
 use core::fmt::{self, Write};
 

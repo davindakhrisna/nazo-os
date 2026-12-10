@@ -41,7 +41,10 @@ impl SysInfoProvider for StubProvider {
 pub fn print_sysinfo(info: &SysInfo) {
     println!("OS      : {} ({})", info.os_name, info.arch);
     println!("Uptime  : {}s", info.uptime_secs);
-    println!("Memory  : {} KB / {} KB", info.used_mem_kb, info.total_mem_kb);
+    println!(
+        "Memory  : {} KB / {} KB",
+        info.used_mem_kb, info.total_mem_kb
+    );
 }
 
 fn main() -> u64 {
