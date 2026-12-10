@@ -1,14 +1,15 @@
 #![no_std]
 #![no_main]
 
-//! Kerangka shell interaktif (`sh`) untuk nazo-os (Ring 3).
-//!
-//! Input dari `stdin` masih berupa stub sampai kernel dan `user/src/lib.rs`
-//! menyediakan syscall `read`, `exec`, dan `wait`.
+//! Shell interaktif (`sh`) untuk nazo-os (Ring 3) di atas system library `user`.
+
+use shared::{Errno, FD_STDIN};
+use user::history::History;
+use user::path::Cwd;
 
 user::entry!(main);
 
-const PROMPT: &str = "nazo> ";
+const PROMPT_SUFFIX: &str = " nazo> ";
 const MAX_LINE_LEN: usize = 256;
 const MAX_ARGS: usize = 16;
 
@@ -105,12 +106,13 @@ fn parse_u64(text: &str) -> Option<u64> {
     Some(value)
 }
 
-/// Stub pembacaan 1 byte dari `FD_STDIN`.
-///
-/// TODO: ganti isi fungsi ini dengan `user::read(FD_STDIN, &mut buf)` setelah
-/// system library (`user/src/lib.rs`) dan kernel (`SYS_READ`) siap.
+/// Membaca 1 byte dari `FD_STDIN` lewat syscall `read`.
 fn read_stdin_byte() -> Option<u8> {
-    None
+    let mut buf = [0u8; 1];
+    match user::read(FD_STDIN, &mut buf) {
+        Ok(1) => Some(buf[0]),
+        _ => None,
+    }
 }
 
 fn read_line(buf: &mut LineBuffer) -> Option<&str> {
@@ -147,15 +149,29 @@ fn read_line(buf: &mut LineBuffer) -> Option<&str> {
     }
 }
 
-fn execute_builtin(cmd: &Command<'_>) -> Option<ExecOutcome> {
+fn print_help() {
+    user::println!("Perintah bawaan nazo-os shell:");
+    user::println!("  help          Tampilkan daftar perintah");
+    user::println!("  clear         Bersihkan layar terminal");
+    user::println!("  echo [teks]   Cetak teks ke output");
+    user::println!("  mem           Tampilkan info program break user");
+    user::println!("  ps            Tampilkan proses shell saat ini");
+    user::println!("  kill <pid>    Kirim sinyal henti ke proses");
+    user::println!("  pwd           Tampilkan direktori kerja saat ini");
+    user::println!("  cd [path]     Pindah direktori kerja");
+    user::println!("  history       Tampilkan riwayat perintah");
+    user::println!("  exit [kode]   Keluar dari shell");
+    user::println!("Program eksternal di ramfs (mis. ls, cat, calc, sysinfo, htop, test) dijalankan lewat exec.");
+}
+
+fn execute_builtin(cmd: &Command<'_>, cwd: &mut Cwd, history: &History) -> Option<ExecOutcome> {
     match cmd.name {
         "help" => {
-            user::println!("Perintah bawaan nazo-os shell:");
-            user::println!("  help          Tampilkan daftar perintah");
-            user::println!("  echo [teks]   Cetak teks ke output");
-            user::println!("  clear         Bersihkan layar terminal");
-            user::println!("  exit [kode]   Keluar dari shell");
-            user::println!("Program eksternal (mis. htop) akan berjalan setelah exec/wait siap.");
+            print_help();
+            Some(ExecOutcome::Continue)
+        }
+        "clear" => {
+            user::print!("\x1b[2J\x1b[H");
             Some(ExecOutcome::Continue)
         }
         "echo" => {
@@ -168,8 +184,48 @@ fn execute_builtin(cmd: &Command<'_>) -> Option<ExecOutcome> {
             user::println!();
             Some(ExecOutcome::Continue)
         }
-        "clear" => {
-            user::print!("\x1b[2J\x1b[H");
+        "mem" => {
+            match user::brk(0) {
+                Ok(addr) => user::println!("mem: program break saat ini = {:#x}", addr),
+                Err(err) => user::println!("sh: mem gagal membaca brk: {:?}", err),
+            }
+            Some(ExecOutcome::Continue)
+        }
+        "ps" => {
+            let pid = user::getpid().unwrap_or(0);
+            user::println!("PID   CMD");
+            user::println!("{:<5} sh", pid);
+            Some(ExecOutcome::Continue)
+        }
+        "kill" => {
+            let Some(arg) = cmd.args_slice().first() else {
+                user::println!("sh: kill: argumen <pid> kurang (pakai: kill <pid>)");
+                return Some(ExecOutcome::Continue);
+            };
+            let Some(pid) = parse_u64(arg) else {
+                user::println!("sh: kill: pid '{}' tidak valid", arg);
+                return Some(ExecOutcome::Continue);
+            };
+            user::println!("sh: kill: syscall kill untuk PID {} belum tersedia di ABI", pid);
+            Some(ExecOutcome::Continue)
+        }
+        "pwd" => {
+            user::println!("{}", cwd.pwd());
+            Some(ExecOutcome::Continue)
+        }
+        "cd" => {
+            let target = cmd.args_slice().first().copied().unwrap_or("/");
+            if let Err(err) = cwd.cd(target) {
+                user::println!("sh: cd '{}': {:?}", target, err);
+            }
+            Some(ExecOutcome::Continue)
+        }
+        "history" => {
+            if let Some(last) = history.last() {
+                user::println!("perintah terakhir: {}", last);
+            } else {
+                user::println!("riwayat kosong");
+            }
             Some(ExecOutcome::Continue)
         }
         "exit" => {
@@ -184,25 +240,46 @@ fn execute_builtin(cmd: &Command<'_>) -> Option<ExecOutcome> {
     }
 }
 
-/// Stub peluncur program eksternal (seperti `htop`).
-///
-/// TODO: sambungkan ke `user::exec` + `user::wait` setelah `SYS_EXEC` dan
-/// `SYS_WAIT` tersedia di kernel dan `user/src/lib.rs`.
+/// Menjalankan program eksternal dari ramfs lewat `exec` lalu menunggu dengan `wait`.
 fn execute_external(cmd: &Command<'_>) -> ExecOutcome {
-    user::println!(
-        "sh: perintah '{}' belum bisa dijalankan ({} argumen; exec/wait belum tersedia)",
-        cmd.name,
-        cmd.arg_count
-    );
+    let mut path_buf = [0u8; MAX_LINE_LEN];
+    let path = if cmd.name.starts_with('/') {
+        cmd.name
+    } else {
+        let name_bytes = cmd.name.as_bytes();
+        if name_bytes.len() + 1 > path_buf.len() {
+            user::println!("sh: nama perintah terlalu panjang");
+            return ExecOutcome::Continue;
+        }
+        path_buf[0] = b'/';
+        path_buf[1..1 + name_bytes.len()].copy_from_slice(name_bytes);
+        core::str::from_utf8(&path_buf[..1 + name_bytes.len()]).unwrap_or(cmd.name)
+    };
+
+    match user::exec(path) {
+        Ok(child_pid) => {
+            if let Err(err) = user::wait(child_pid) {
+                user::println!("sh: wait PID {} gagal: {:?}", child_pid, err);
+            }
+        }
+        Err(Errno::NotFound) => {
+            user::println!("sh: perintah '{}' tidak ditemukan", cmd.name);
+        }
+        Err(err) => {
+            user::println!("sh: gagal menjalankan '{}': {:?}", cmd.name, err);
+        }
+    }
     ExecOutcome::Continue
 }
 
-fn run_line(line: &str) -> ExecOutcome {
+fn run_line(line: &str, cwd: &mut Cwd, history: &mut History) -> ExecOutcome {
     let Some(cmd) = parse_command(line) else {
         return ExecOutcome::Continue;
     };
 
-    if let Some(outcome) = execute_builtin(&cmd) {
+    history.push(line);
+
+    if let Some(outcome) = execute_builtin(&cmd, cwd, history) {
         return outcome;
     }
 
@@ -214,17 +291,18 @@ fn main() {
     user::println!("Ketik 'help' untuk daftar perintah.");
 
     let mut line_buf = LineBuffer::new();
+    let mut cwd = Cwd::new();
+    let mut history = History::new();
+
     loop {
-        user::print!("{}", PROMPT);
+        user::print!("{}{}", cwd.pwd(), PROMPT_SUFFIX);
         let Some(line) = read_line(&mut line_buf) else {
             user::println!();
-            user::println!(
-                "sh: stdin belum tersedia (menunggu SYS_READ di kernel/system library)."
-            );
+            user::println!("sh: stdin EOF / belum tersedia, keluar.");
             break;
         };
 
-        if let ExecOutcome::Exit(code) = run_line(line) {
+        if let ExecOutcome::Exit(code) = run_line(line, &mut cwd, &mut history) {
             user::exit(code);
         }
     }
