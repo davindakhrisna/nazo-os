@@ -335,6 +335,7 @@ pub fn init() {
         space.destroy();
         return;
     };
+    crate::keyboard::inject(b"halo\n");
     crate::task::mark_init(id);
     crate::task::yield_now();
     while !crate::task::is_finished(id) {

@@ -1,5 +1,3 @@
-use core::arch::asm;
-
 use crate::console::inb;
 use crate::mem::SpinLock;
 use crate::println;
@@ -16,6 +14,13 @@ pub enum KeyCode {
     ArrowDown,
     ArrowLeft,
     ArrowRight,
+    Insert,
+    Delete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    RightCtrl,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,10 +104,17 @@ pub fn on_irq1() {
     if kb.extended {
         kb.extended = false;
         let code = match make {
+            0x1D => Some(KeyCode::RightCtrl),
+            0x47 => Some(KeyCode::Home),
             0x48 => Some(KeyCode::ArrowUp),
-            0x50 => Some(KeyCode::ArrowDown),
+            0x49 => Some(KeyCode::PageUp),
             0x4B => Some(KeyCode::ArrowLeft),
             0x4D => Some(KeyCode::ArrowRight),
+            0x4F => Some(KeyCode::End),
+            0x50 => Some(KeyCode::ArrowDown),
+            0x51 => Some(KeyCode::PageDown),
+            0x52 => Some(KeyCode::Insert),
+            0x53 => Some(KeyCode::Delete),
             _ => None,
         };
         if let Some(code) = code {
@@ -153,27 +165,34 @@ pub fn pop_event() -> Option<KeyEvent> {
 
 #[allow(dead_code)]
 pub fn read_stdin(buf: &mut [u8]) -> usize {
-    if buf.is_empty() {
-        return 0;
+    let mut written = 0;
+    while written < buf.len() {
+        let Some(ev) = pop_event() else {
+            break;
+        };
+        if !ev.pressed {
+            continue;
+        }
+        let byte = match ev.code {
+            KeyCode::Char(c) => Some(c),
+            KeyCode::Enter => Some(b'\n'),
+            KeyCode::Backspace => Some(b'\x08'),
+            _ => None,
+        };
+        if let Some(b) = byte {
+            buf[written] = b;
+            written += 1;
+        }
     }
+    written
+}
 
-    loop {
-        if let Some(ev) = pop_event()
-            && ev.pressed
-        {
-            let byte = match ev.code {
-                KeyCode::Char(c) => Some(c),
-                KeyCode::Enter => Some(b'\n'),
-                KeyCode::Backspace => Some(b'\x08'),
-                _ => None,
-            };
-            if let Some(b) = byte {
-                buf[0] = b;
-                return 1;
-            }
-        }
-        unsafe {
-            asm!("hlt", options(nomem, nostack));
-        }
+pub fn inject(bytes: &[u8]) {
+    let mut keyboard = KEYBOARD.lock();
+    for byte in bytes {
+        keyboard.push(KeyEvent {
+            code: KeyCode::Char(*byte),
+            pressed: true,
+        });
     }
 }

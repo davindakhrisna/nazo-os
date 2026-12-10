@@ -229,6 +229,45 @@ impl FrameAllocator {
         }
     }
 
+    pub fn alloc_frames(&mut self, count: usize) -> Option<u64> {
+        if count == 0 || self.free_frames < count {
+            return None;
+        }
+
+        let start = self.next_hint;
+        for base in [start, 0] {
+            let end = if base == start {
+                self.max_frames
+            } else {
+                start
+            };
+            let mut run = 0usize;
+            let mut first = 0usize;
+            for frame in base..end {
+                if self.is_used(frame) {
+                    run = 0;
+                } else {
+                    if run == 0 {
+                        first = frame;
+                    }
+                    run += 1;
+                    if run == count {
+                        for index in first..first + count {
+                            self.set_used(index);
+                        }
+                        self.free_frames -= count;
+                        self.next_hint = (first + count) % self.max_frames;
+                        return Some((first as u64) * PAGE_SIZE);
+                    }
+                }
+            }
+            if base == 0 {
+                break;
+            }
+        }
+        None
+    }
+
     pub fn alloc_frame(&mut self) -> Option<u64> {
         if self.free_frames == 0 {
             return None;
@@ -283,8 +322,38 @@ pub fn alloc_zeroed_frame() -> Option<u64> {
     FRAME_ALLOCATOR.lock().alloc_zeroed_frame()
 }
 
+pub fn alloc_frames(count: usize) -> Option<u64> {
+    FRAME_ALLOCATOR.lock().alloc_frames(count)
+}
+
 pub fn free_frame(phys: u64) {
     FRAME_ALLOCATOR.lock().free_frame(phys);
+}
+
+pub fn user_range_ok(ptr: u64, len: u64, write: bool) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(last) = ptr.checked_add(len - 1) else {
+        return false;
+    };
+    if last >= 0x0000_8000_0000_0000 {
+        return false;
+    }
+
+    let space = AddressSpace::current();
+    let mut page = ptr & !(PAGE_SIZE - 1);
+    let last_page = last & !(PAGE_SIZE - 1);
+    while page <= last_page {
+        if !space.user_accessible(page, write) {
+            return false;
+        }
+        let Some(next) = page.checked_add(PAGE_SIZE) else {
+            return false;
+        };
+        page = next;
+    }
+    true
 }
 
 pub fn frame_stats() -> FrameStats {
@@ -395,6 +464,49 @@ impl AddressSpace {
             pt.entries[pt_idx] = 0;
             asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags));
             Some(entry & ADDR_MASK)
+        }
+    }
+
+    pub fn user_accessible(&self, virt: u64, write: bool) -> bool {
+        let pml4_idx = ((virt >> 39) & 0x1FF) as usize;
+        let pdpt_idx = ((virt >> 30) & 0x1FF) as usize;
+        let pd_idx = ((virt >> 21) & 0x1FF) as usize;
+        let pt_idx = ((virt >> 12) & 0x1FF) as usize;
+
+        let need =
+            flags::PRESENT | flags::USER_ACCESSIBLE | if write { flags::WRITABLE } else { 0 };
+
+        unsafe {
+            let pml4 = PageTable::from_phys(self.pml4_phys);
+            let pml4_entry = pml4.entries[pml4_idx];
+            if pml4_entry & flags::PRESENT == 0 {
+                return false;
+            }
+
+            let pdpt = PageTable::from_phys(pml4_entry & ADDR_MASK);
+            let pdpt_entry = pdpt.entries[pdpt_idx];
+            if pdpt_entry & flags::PRESENT == 0 {
+                return false;
+            }
+            if pdpt_entry & flags::HUGE_PAGE != 0 {
+                return pdpt_entry & need == need;
+            }
+
+            let pd = PageTable::from_phys(pdpt_entry & ADDR_MASK);
+            let pd_entry = pd.entries[pd_idx];
+            if pd_entry & flags::PRESENT == 0 {
+                return false;
+            }
+            if pd_entry & flags::HUGE_PAGE != 0 {
+                return pd_entry & need == need;
+            }
+
+            let pt = PageTable::from_phys(pd_entry & ADDR_MASK);
+            let pt_entry = pt.entries[pt_idx];
+            if pt_entry & flags::PRESENT == 0 {
+                return false;
+            }
+            pt_entry & need == need
         }
     }
 
