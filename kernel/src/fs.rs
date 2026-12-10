@@ -45,6 +45,116 @@ impl Node {
 static mut NODES: [Node; NODE_MAX] = [const { Node::empty() }; NODE_MAX];
 static mut ROOT_READY: bool = false;
 
+const SB_MAGIC: [u8; 8] = *b"NAZIFS01";
+const RECORD: usize = 1056;
+const TABLE_SECTORS: u16 = 33;
+static mut TABLE: [u8; RECORD * NODE_MAX] = [0; RECORD * NODE_MAX];
+
+fn reset_nodes() {
+    unsafe {
+        let nodes = &mut *core::ptr::addr_of_mut!(NODES);
+        for entry in nodes.iter_mut() {
+            *entry = Node::empty();
+        }
+        ROOT_READY = false;
+    }
+}
+
+pub fn mount() {
+    if !crate::disk::use_data_drive() {
+        println!("fs: data disk tidak ada, ramfs volatile");
+        return;
+    }
+    let mut sb = [0u8; 512];
+    let valid = crate::disk::read_sector(0, &mut sb).is_ok()
+        && sb[..8] == SB_MAGIC
+        && u32::from_le_bytes([sb[8], sb[9], sb[10], sb[11]]) == 1;
+    if !valid {
+        reset_nodes();
+        println!("fs: mount kosong (format baru)");
+        return;
+    }
+
+    unsafe {
+        let table = &mut *core::ptr::addr_of_mut!(TABLE);
+        if crate::disk::read_sectors(1, TABLE_SECTORS, table).is_err() {
+            reset_nodes();
+            println!("fs: mount gagal baca tabel");
+            return;
+        }
+        reset_nodes();
+        let mut count = 0usize;
+        for id in 0..NODE_MAX {
+            let base = id * RECORD;
+            if table[base] != 1 {
+                continue;
+            }
+            let entry = node(id);
+            entry.used = true;
+            entry.dir = table[base + 1] == 1;
+            entry.parent = u16::from_le_bytes([table[base + 2], table[base + 3]]) as usize;
+            entry.name_len = table[base + 4] as usize;
+            entry.name[..entry.name_len]
+                .copy_from_slice(&table[base + 5..base + 5 + entry.name_len]);
+            entry.len = u16::from_le_bytes([table[base + 29], table[base + 30]]) as usize;
+            entry.data[..entry.len].copy_from_slice(&table[base + 31..base + 31 + entry.len]);
+            count += 1;
+        }
+        ROOT_READY = true;
+        if !NODES[0].used {
+            NODES[0].used = true;
+            NODES[0].dir = true;
+        }
+        println!("fs: mount ok {} node", count);
+    }
+}
+
+pub fn sync() -> Result<(), shared::Errno> {
+    if !crate::disk::use_data_drive() {
+        return Err(shared::Errno::NotSupported);
+    }
+
+    let mut sb = [0u8; 512];
+    sb[..8].copy_from_slice(&SB_MAGIC);
+    sb[8..12].copy_from_slice(&1u32.to_le_bytes());
+    sb[12..16].copy_from_slice(&(NODE_MAX as u32).to_le_bytes());
+    if let Err(err) = crate::disk::write_sector(0, &sb) {
+        println!("fs: sync superblock gagal {:?}", err);
+        return Err(shared::Errno::NotSupported);
+    }
+
+    unsafe {
+        ensure_root();
+        let table = &mut *core::ptr::addr_of_mut!(TABLE);
+        table.fill(0);
+        for id in 0..NODE_MAX {
+            let entry = node(id);
+            if !entry.used {
+                continue;
+            }
+            let base = id * RECORD;
+            table[base] = 1;
+            table[base + 1] = entry.dir as u8;
+            table[base + 2..base + 4].copy_from_slice(&(entry.parent as u16).to_le_bytes());
+            table[base + 4] = entry.name_len as u8;
+            table[base + 5..base + 5 + entry.name_len]
+                .copy_from_slice(&entry.name[..entry.name_len]);
+            table[base + 29..base + 31].copy_from_slice(&(entry.len as u16).to_le_bytes());
+            table[base + 31..base + 31 + entry.len].copy_from_slice(&entry.data[..entry.len]);
+        }
+        if let Err(err) = crate::disk::write_sectors(1, TABLE_SECTORS, table) {
+            println!("fs: sync tabel gagal {:?}", err);
+            return Err(shared::Errno::NotSupported);
+        }
+    }
+    if let Err(err) = crate::disk::flush() {
+        println!("fs: sync flush gagal {:?}", err);
+        return Err(shared::Errno::NotSupported);
+    }
+    println!("fs: sync node ke disk ok");
+    Ok(())
+}
+
 fn ensure_root() {
     unsafe {
         if !ROOT_READY {
@@ -232,4 +342,5 @@ pub fn init() {
         magic,
         if missing { "ok" } else { "GAGAL" }
     );
+    mount();
 }

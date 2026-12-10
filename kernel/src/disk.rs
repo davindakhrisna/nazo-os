@@ -1,5 +1,5 @@
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::console::{inb, outb};
 use crate::mem::SpinLock;
@@ -25,6 +25,14 @@ const ATA_SR_ERR: u8 = 0x01;
 
 static IRQ14_FIRED: AtomicBool = AtomicBool::new(false);
 static DISK_LOCK: SpinLock<()> = SpinLock::new(());
+static DRIVE_SEL: AtomicU8 = AtomicU8::new(0x40);
+
+pub fn use_data_drive() -> bool {
+    DRIVE_SEL.store(0x50, Ordering::Relaxed);
+    let mut probe = [0u8; 512];
+    read_sector(0, &mut probe).is_ok()
+}
+
 static PARTITIONS: SpinLock<[Option<PartitionEntry>; 4]> = SpinLock::new([None; 4]);
 
 pub fn on_irq14() {
@@ -162,7 +170,7 @@ impl BlockDevice for AtaPio {
             if status == 0xFF || status == 0x00 {
                 return Err(DiskError::NoDrive);
             }
-            outb(ATA_DRIVE_SELECT, 0x40);
+            outb(ATA_DRIVE_SELECT, DRIVE_SEL.load(Ordering::Relaxed));
             outb(ATA_SECTOR_COUNT, ((count >> 8) & 0xFF) as u8);
             outb(ATA_LBA_LOW, ((lba >> 24) & 0xFF) as u8);
             outb(ATA_LBA_MID, ((lba >> 32) & 0xFF) as u8);
@@ -215,7 +223,7 @@ impl BlockDevice for AtaPio {
                 return Err(DiskError::NoDrive);
             }
             IRQ14_FIRED.store(false, Ordering::Release);
-            outb(ATA_DRIVE_SELECT, 0x40);
+            outb(ATA_DRIVE_SELECT, DRIVE_SEL.load(Ordering::Relaxed));
             outb(ATA_SECTOR_COUNT, ((count >> 8) & 0xFF) as u8);
             outb(ATA_LBA_LOW, ((lba >> 24) & 0xFF) as u8);
             outb(ATA_LBA_MID, ((lba >> 32) & 0xFF) as u8);
@@ -260,7 +268,7 @@ impl BlockDevice for AtaPio {
             if status == 0xFF || status == 0x00 {
                 return Err(DiskError::NoDrive);
             }
-            outb(ATA_DRIVE_SELECT, 0x40);
+            outb(ATA_DRIVE_SELECT, DRIVE_SEL.load(Ordering::Relaxed));
             outb(ATA_STATUS_CMD, ATA_CMD_CACHE_FLUSH_EXT);
             for _ in 0..100_000 {
                 let st = inb(ATA_STATUS_CMD);
@@ -323,7 +331,9 @@ impl PartitionDevice {
         if end > self.sector_count {
             return Err(DiskError::OutOfBounds);
         }
-        self.start_lba.checked_add(lba).ok_or(DiskError::OutOfBounds)
+        self.start_lba
+            .checked_add(lba)
+            .ok_or(DiskError::OutOfBounds)
     }
 }
 

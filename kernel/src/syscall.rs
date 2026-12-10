@@ -2,8 +2,8 @@ use core::arch::asm;
 
 use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
-    SYS_GETPID, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN, SYS_STAT, SYS_TIME,
-    SYS_UNLINK, SYS_WAIT, SYS_WRITE,
+    SYS_GETPID, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SEEK, SYS_SPAWN, SYS_STAT, SYS_SYNC,
+    SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE,
 };
 
 use crate::console;
@@ -115,6 +115,10 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
         SYS_SPAWN => sys_spawn(frame.rdi, frame.rsi, frame.cs),
         SYS_UNLINK => sys_unlink(frame.rdi, frame.rsi, frame.cs),
         SYS_MKDIR => sys_mkdir(frame.rdi, frame.rsi, frame.cs),
+        SYS_SYNC => match crate::fs::sync() {
+            Ok(()) => 0,
+            Err(err) => errno(err),
+        },
         _ => errno(Errno::InvalidArgument),
     }
 }
