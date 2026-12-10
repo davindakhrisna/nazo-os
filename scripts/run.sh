@@ -125,6 +125,9 @@ image() {
 	fi
 
 	grep -v '^# modules$' boot/limine.conf >esp/limine.conf
+	if [[ "${SMOKE:-0}" == "1" ]]; then
+		printf '    cmdline: nazo.smoke\n' >>esp/limine.conf
+	fi
 	for name in "${modules[@]}"; do
 		[[ "$name" == "kernel" ]] && continue
 		printf '    module_path: boot():/boot/nazo/%s\n' "$name" >>esp/limine.conf
@@ -224,8 +227,7 @@ smoke() {
 
 	echo "==> boot 1 smoke test (timeout ${limit}s, log: $log)"
 	local rc=0 status=0
-	run_boot "$log"
-	rc=$?
+	run_boot "$log" || rc=$?
 	if [[ "$rc" -ne 33 && "$rc" -ne 0 ]]; then
 		echo "error: QEMU boot 1 keluar dengan status $rc, seharusnya 33 atau 0 (ACPI shutdown)" >&2
 		status=1
@@ -248,8 +250,8 @@ smoke() {
 		"nazo-os: boot complete, halting" || status=1
 
 	echo "==> boot 2 smoke test (timeout ${limit}s, log: $log2)"
-	run_boot "$log2"
-	rc=$?
+	rc=0
+	run_boot "$log2" || rc=$?
 	if [[ "$rc" -ne 33 && "$rc" -ne 0 ]]; then
 		echo "error: QEMU boot 2 keluar dengan status $rc" >&2
 		status=1
@@ -290,6 +292,7 @@ fullscreen)
 	run_qemu
 	;;
 smoke)
+	SMOKE=1
 	build
 	image
 	smoke
