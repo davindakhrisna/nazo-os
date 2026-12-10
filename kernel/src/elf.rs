@@ -269,7 +269,67 @@ fn read_u32(space: &AddressSpace, virt: u64) -> u32 {
     unsafe { ptr::read_unaligned(mem::phys_to_virt(phys) as *const u32) }
 }
 
+fn write_user_bytes(space: &AddressSpace, virt: u64, data: &[u8]) -> bool {
+    for (offset, byte) in data.iter().enumerate() {
+        let Some(phys) = space.translate(virt + offset as u64) else {
+            return false;
+        };
+        unsafe {
+            ptr::write(mem::phys_to_virt(phys), *byte);
+        }
+    }
+    true
+}
+
+fn push_argv(space: &AddressSpace, stack_top: u64, args: &[&str]) -> Option<(u64, u64, u64)> {
+    if args.is_empty() {
+        return Some((stack_top, 0, 0));
+    }
+    if args.len() > shared::MAX_ARGS {
+        return None;
+    }
+
+    let mut sp = stack_top;
+    let mut ptrs = [0u64; shared::MAX_ARGS];
+    for (idx, arg) in args.iter().enumerate() {
+        let bytes = arg.as_bytes();
+        let needed = bytes.len() as u64 + 1;
+        sp = sp.checked_sub(needed)?;
+        if !write_user_bytes(space, sp, bytes)
+            || !write_user_bytes(space, sp + bytes.len() as u64, &[0])
+        {
+            return None;
+        }
+        ptrs[idx] = sp;
+    }
+
+    sp &= !0x7;
+    let table_bytes = ((args.len() + 1) * 8) as u64;
+    sp = sp.checked_sub(table_bytes)?;
+    sp &= !0xf;
+    let argv_ptr = sp;
+
+    for (idx, ptr_val) in ptrs.iter().take(args.len()).enumerate() {
+        if !write_user_bytes(space, argv_ptr + (idx * 8) as u64, &ptr_val.to_le_bytes()) {
+            return None;
+        }
+    }
+    if !write_user_bytes(
+        space,
+        argv_ptr + (args.len() * 8) as u64,
+        &0u64.to_le_bytes(),
+    ) {
+        return None;
+    }
+
+    Some((sp, args.len() as u64, argv_ptr))
+}
+
 pub fn spawn(path: &str) -> Result<usize, shared::Errno> {
+    spawn_with_args(path, &[path])
+}
+
+pub fn spawn_with_args(path: &str, args: &[&str]) -> Result<usize, shared::Errno> {
     let Some(data) = crate::fs::find(path) else {
         return Err(shared::Errno::NotFound);
     };
@@ -283,8 +343,13 @@ pub fn spawn(path: &str) -> Result<usize, shared::Errno> {
             return Err(shared::Errno::InvalidArgument);
         }
     };
+    let Some((stack_top, argc, argv)) = push_argv(&space, image.stack_top, args) else {
+        space.destroy();
+        return Err(shared::Errno::InvalidArgument);
+    };
     let pml4 = space.pml4_phys;
-    let Some(id) = crate::task::spawn_user(image.entry, image.stack_top, pml4) else {
+    let Some(id) = crate::task::spawn_user_with_args(image.entry, stack_top, pml4, argc, argv)
+    else {
         space.destroy();
         return Err(shared::Errno::OutOfMemory);
     };
@@ -356,9 +421,21 @@ pub fn init() {
 }
 
 pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared::Errno> {
+    exec_with_args(frame, path, &[path])
+}
+
+pub fn exec_with_args(
+    frame: &mut crate::syscall::Frame,
+    path: &str,
+    args: &[&str],
+) -> Result<(), shared::Errno> {
     let module = boot::find_module(path).ok_or(shared::Errno::NotFound)?;
     let mut space = AddressSpace::new_user().ok_or(shared::Errno::OutOfMemory)?;
     let image = load(module.data, &mut space).map_err(|_| shared::Errno::InvalidArgument)?;
+    let Some((stack_top, argc, argv)) = push_argv(&space, image.stack_top, args) else {
+        space.destroy();
+        return Err(shared::Errno::InvalidArgument);
+    };
 
     let old = AddressSpace::current();
     unsafe {
@@ -367,7 +444,9 @@ pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared:
     crate::task::set_pml4(crate::task::current_id(), space.pml4_phys);
 
     frame.rip = image.entry;
-    frame.rsp = image.stack_top;
+    frame.rsp = stack_top;
+    frame.rdi = argc;
+    frame.rsi = argv;
     old.destroy();
     Ok(())
 }

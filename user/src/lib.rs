@@ -12,6 +12,40 @@ pub mod path;
 pub mod tui;
 
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+static ARGC: AtomicUsize = AtomicUsize::new(0);
+static ARGV: AtomicUsize = AtomicUsize::new(0);
+
+#[doc(hidden)]
+pub fn __set_args(argc: usize, argv: usize) {
+    ARGC.store(argc, Ordering::Relaxed);
+    ARGV.store(argv, Ordering::Relaxed);
+}
+
+pub fn args_count() -> usize {
+    ARGC.load(Ordering::Relaxed)
+}
+
+pub fn arg(index: usize) -> Option<&'static str> {
+    let argc = args_count();
+    let argv = ARGV.load(Ordering::Relaxed) as *const *const u8;
+    if index >= argc || argv.is_null() {
+        return None;
+    }
+    let ptr = unsafe { *argv.add(index) };
+    if ptr.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    unsafe {
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let bytes = core::slice::from_raw_parts(ptr, len);
+        core::str::from_utf8(bytes).ok()
+    }
+}
 
 pub use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
@@ -177,7 +211,27 @@ pub fn brk(addr: u64) -> SysResult {
 }
 
 pub fn exec(path: &str) -> SysResult {
-    syscall2(SYS_EXEC, path.as_ptr() as u64, path.len() as u64)
+    syscall4(SYS_EXEC, path.as_ptr() as u64, path.len() as u64, 0, 0)
+}
+
+pub fn exec_args(path: &str, args: &[&str]) -> SysResult {
+    if args.is_empty() {
+        return exec(path);
+    }
+    if args.len() > 16 {
+        return Err(Errno::InvalidArgument);
+    }
+    let mut pairs = [[0u64; 2]; 16];
+    for (i, arg) in args.iter().enumerate() {
+        pairs[i] = [arg.as_ptr() as u64, arg.len() as u64];
+    }
+    syscall4(
+        SYS_EXEC,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        pairs.as_ptr() as u64,
+        args.len() as u64,
+    )
 }
 
 pub fn wait(pid: u64) -> SysResult {
@@ -282,7 +336,8 @@ macro_rules! println {
 macro_rules! entry {
     ($main:path) => {
         #[unsafe(no_mangle)]
-        pub extern "C" fn _start() -> ! {
+        pub extern "C" fn _start(argc: u64, argv: u64) -> ! {
+            $crate::__set_args(argc as usize, argv as usize);
             $main();
             $crate::exit(0)
         }

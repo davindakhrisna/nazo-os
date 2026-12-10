@@ -156,7 +156,7 @@ pub fn set_kernel_stack(rsp0: u64) {
     }
 }
 
-pub unsafe fn enter_user(entry: u64, stack: u64) -> ! {
+pub unsafe fn enter_user(entry: u64, stack: u64, rdi: u64, rsi: u64) -> ! {
     unsafe {
         asm!(
             "mov ds, {user_sel:x}",
@@ -175,6 +175,8 @@ pub unsafe fn enter_user(entry: u64, stack: u64) -> ! {
             rflags = in(reg) 0x202u64,
             cs = in(reg) SELEKTOR_USER_KODE as u64,
             rip = in(reg) entry,
+            in("rdi") rdi,
+            in("rsi") rsi,
             options(noreturn),
         );
     }

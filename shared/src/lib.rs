@@ -31,6 +31,15 @@ pub const FD_STDIN: u64 = 0;
 pub const FD_STDOUT: u64 = 1;
 pub const FD_STDERR: u64 = 2;
 
+pub const MAX_ARGS: usize = 16;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArgSlice {
+    pub ptr: u64,
+    pub len: u64,
+}
+
 #[repr(i64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Errno {

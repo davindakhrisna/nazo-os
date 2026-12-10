@@ -134,9 +134,32 @@ fn main() {
         user::unlink("/tmp/halo").is_ok()
     );
 
-    user::println!("init: menjalankan {}", SHELL_PATH);
-    if let Err(err) = user::exec(SHELL_PATH) {
-        user::eprint!("init: gagal menjalankan {}: {:?}\n", SHELL_PATH, err);
-        user::exit(1);
+    const MAX_RESTARTS: usize = 3;
+    user::println!("init: menjalankan supervisor untuk {}", SHELL_PATH);
+    for attempt in 0..=MAX_RESTARTS {
+        match user::spawn(SHELL_PATH) {
+            Ok(shell_pid) => {
+                let code = user::wait(shell_pid).unwrap_or(u64::MAX);
+                if attempt < MAX_RESTARTS {
+                    user::println!(
+                        "init: {} (pid {}) keluar dengan kode {}, memulai ulang...",
+                        SHELL_PATH,
+                        shell_pid,
+                        code
+                    );
+                } else {
+                    user::println!(
+                        "init: {} (pid {}) keluar dengan kode {}, batas restart tercapai",
+                        SHELL_PATH,
+                        shell_pid,
+                        code
+                    );
+                }
+            }
+            Err(err) => {
+                user::eprint!("init: gagal spawn {}: {:?}\n", SHELL_PATH, err);
+                user::exit(1);
+            }
+        }
     }
 }

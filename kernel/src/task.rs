@@ -129,6 +129,8 @@ static mut KERNEL_PML4: u64 = 0;
 static mut PENDING_FREE: u64 = 0;
 static mut USER_ENTRY: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut USER_STACK: [u64; MAX_TASKS] = [0; MAX_TASKS];
+static mut USER_ARG0: [u64; MAX_TASKS] = [0; MAX_TASKS];
+static mut USER_ARG1: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut STACKS: [[u8; STACK_SIZE]; MAX_TASKS] = [[0; STACK_SIZE]; MAX_TASKS];
 static mut CURRENT_TASK: usize = 0;
 static SCHEDULER_READY: AtomicBool = AtomicBool::new(false);
@@ -167,21 +169,33 @@ extern "C" fn task_trampoline() -> ! {
 }
 
 fn user_trampoline() {
-    let (entry, stack) = unsafe {
+    let (entry, stack, arg0, arg1) = unsafe {
         let id = CURRENT_TASK;
-        (USER_ENTRY[id], USER_STACK[id])
+        (USER_ENTRY[id], USER_STACK[id], USER_ARG0[id], USER_ARG1[id])
     };
     unsafe {
-        crate::cpu::enter_user(entry, stack);
+        crate::cpu::enter_user(entry, stack, arg0, arg1);
     }
 }
 
 pub fn spawn_user(entry: u64, stack: u64, pml4: u64) -> Option<usize> {
+    spawn_user_with_args(entry, stack, pml4, 0, 0)
+}
+
+pub fn spawn_user_with_args(
+    entry: u64,
+    stack: u64,
+    pml4: u64,
+    argc: u64,
+    argv: u64,
+) -> Option<usize> {
     let parent = unsafe { CURRENT_TASK };
     let id = spawn_in(user_trampoline, pml4, parent)?;
     unsafe {
         USER_ENTRY[id] = entry;
         USER_STACK[id] = stack;
+        USER_ARG0[id] = argc;
+        USER_ARG1[id] = argv;
     }
     Some(id)
 }

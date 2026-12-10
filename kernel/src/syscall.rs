@@ -96,7 +96,7 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
             Some(code) => code,
             None => errno(Errno::NotFound),
         },
-        SYS_EXEC => sys_exec(frame, frame.rdi, frame.rsi),
+        SYS_EXEC => sys_exec(frame, frame.rdi, frame.rsi, frame.rdx, frame.r10),
         SYS_OPEN => sys_open(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         SYS_READ => sys_read(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         SYS_CLOSE => sys_close(frame.rdi),
@@ -303,18 +303,38 @@ fn sys_close(fd: u64) -> u64 {
     }
 }
 
-fn sys_exec(frame: &mut Frame, ptr: u64, len: u64) -> u64 {
-    if len == 0
-        || len > 256
-        || (frame.cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, len, false))
-    {
+fn sys_exec(frame: &mut Frame, ptr: u64, len: u64, argv_ptr: u64, argc: u64) -> u64 {
+    let is_user = frame.cs & 0x3 == 0x3;
+    if len == 0 || len > 256 || (is_user && !crate::mem::user_range_ok(ptr, len, false)) {
         return errno(Errno::InvalidArgument);
     }
     let bytes = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
     let Ok(path) = core::str::from_utf8(bytes) else {
         return errno(Errno::InvalidArgument);
     };
-    match crate::elf::exec(frame, path) {
+    if argc == 0 || argv_ptr == 0 {
+        return match crate::elf::exec(frame, path) {
+            Ok(()) => 0,
+            Err(err) => errno(err),
+        };
+    }
+    if argc > 16 || (is_user && !crate::mem::user_range_ok(argv_ptr, argc * 16, false)) {
+        return errno(Errno::InvalidArgument);
+    }
+    let pairs = unsafe { core::slice::from_raw_parts(argv_ptr as *const [u64; 2], argc as usize) };
+    let mut args = [""; 16];
+    for (i, &[arg_ptr, arg_len]) in pairs.iter().enumerate() {
+        if arg_len > 256 || (is_user && !crate::mem::user_range_ok(arg_ptr, arg_len, false)) {
+            return errno(Errno::InvalidArgument);
+        }
+        let arg_bytes =
+            unsafe { core::slice::from_raw_parts(arg_ptr as *const u8, arg_len as usize) };
+        let Ok(arg_str) = core::str::from_utf8(arg_bytes) else {
+            return errno(Errno::InvalidArgument);
+        };
+        args[i] = arg_str;
+    }
+    match crate::elf::exec_with_args(frame, path, &args[..argc as usize]) {
         Ok(()) => 0,
         Err(err) => errno(err),
     }
