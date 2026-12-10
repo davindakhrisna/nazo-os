@@ -464,6 +464,9 @@ pub fn fd_dup(fd: u64) -> Result<u64, Errno> {
         for (slot, entry) in fds.iter_mut().enumerate().skip(3) {
             if !entry.used {
                 *entry = Fd { kind, used: true };
+                if let FdKind::Pipe { pipe, read } = kind {
+                    crate::pipe::retain(pipe, read);
+                }
                 return Ok(slot as u64);
             }
         }
