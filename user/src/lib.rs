@@ -7,6 +7,7 @@
 
 #![no_std]
 
+pub mod calc;
 pub mod help;
 
 use core::fmt::{self, Write};
@@ -253,6 +254,7 @@ macro_rules! entry {
     };
 }
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     halt()

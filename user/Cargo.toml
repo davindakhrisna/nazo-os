@@ -16,6 +16,10 @@ name = "sh"
 path = "src/bin/sh.rs"
 
 [[bin]]
+name = "calc"
+path = "src/bin/calc.rs"
+
+[[bin]]
 name = "help"
 path = "src/bin/help.rs"
 
