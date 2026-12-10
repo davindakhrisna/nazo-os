@@ -213,6 +213,8 @@ pub fn on_timer_tick() {
 /// Menandai task saat ini selesai (`Dead`) dan berpindah ke task lain.
 pub fn exit_current() -> ! {
     unsafe {
+        // TODO(init): set flag `is_init` pada task PID 1 saat user init dijalankan,
+        // lalu panic jika task init keluar tanpa alasan.
         TASKS[CURRENT_TASK].state = TaskState::Dead;
     }
     schedule();
