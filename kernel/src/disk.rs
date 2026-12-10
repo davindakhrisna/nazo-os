@@ -1,5 +1,5 @@
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::console::{inb, outb};
 use crate::println;
@@ -22,6 +22,19 @@ const ATA_SR_DRQ: u8 = 0x08;
 const ATA_SR_ERR: u8 = 0x01;
 
 static IRQ14_FIRED: AtomicBool = AtomicBool::new(false);
+static DRIVE_SEL: AtomicU8 = AtomicU8::new(0x40);
+
+pub fn read_blocks(lba: u64, count: u16, buf: &mut [u8]) -> Result<(), &'static str> {
+    AtaPio.read_sectors(lba, count, buf)
+}
+
+pub fn write_blocks(lba: u64, count: u16, buf: &[u8]) -> Result<(), &'static str> {
+    AtaPio.write_sectors(lba, count, buf)
+}
+
+pub fn data_drive_ready() -> bool {
+    DRIVE_SEL.load(Ordering::Relaxed) == 0x50
+}
 
 pub fn on_irq14() {
     IRQ14_FIRED.store(true, Ordering::Release);
@@ -126,7 +139,7 @@ impl BlockDevice for AtaPio {
                 return Err("no primary ATA drive present");
             }
 
-            outb(ATA_DRIVE_SELECT, 0x40);
+            outb(ATA_DRIVE_SELECT, DRIVE_SEL.load(Ordering::Relaxed));
 
             outb(ATA_SECTOR_COUNT, 0);
             outb(ATA_LBA_LOW, ((lba >> 24) & 0xFF) as u8);
@@ -181,7 +194,7 @@ impl BlockDevice for AtaPio {
                 return Err("no primary ATA drive present");
             }
             IRQ14_FIRED.store(false, Ordering::Release);
-            outb(ATA_DRIVE_SELECT, 0x40);
+            outb(ATA_DRIVE_SELECT, DRIVE_SEL.load(Ordering::Relaxed));
             outb(ATA_SECTOR_COUNT, ((count >> 8) & 0xFF) as u8);
             outb(ATA_LBA_LOW, ((lba >> 24) & 0xFF) as u8);
             outb(ATA_LBA_MID, ((lba >> 32) & 0xFF) as u8);
@@ -281,5 +294,22 @@ pub fn init() {
         Err(err) => {
             println!("disk: {}", err);
         }
+    }
+
+    DRIVE_SEL.store(0x50, Ordering::Relaxed);
+    let mut probe = [0u8; 512];
+    match drive.read_sector(0, &mut probe) {
+        Ok(()) => println!("disk: data drive primary slave siap"),
+        Err(_) => {
+            DRIVE_SEL.store(0x40, Ordering::Relaxed);
+            println!("disk: data drive pakai primary master");
+        }
+    }
+
+    if data_drive_ready() {
+        let mut scratch = [0u8; 512];
+        let read = read_blocks(0, 1, &mut scratch).is_ok();
+        let write = read && write_blocks(0, 1, &scratch).is_ok();
+        println!("disk: api blok baca {} tulis {}", read, write);
     }
 }
