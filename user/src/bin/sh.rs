@@ -1,11 +1,28 @@
 #![no_std]
 #![no_main]
 
+use user::Errno;
+use user::history::History;
+use user::path::{Cwd, MAX_PATH_LEN, PathError, resolve_path};
+
 user::entry!(main);
 
-const PROMPT: &str = "nazo> ";
 const MAX_LINE_LEN: usize = 256;
 const MAX_ARGS: usize = 16;
+
+struct ShellState {
+    cwd: Cwd,
+    history: History,
+}
+
+impl ShellState {
+    const fn new() -> Self {
+        Self {
+            cwd: Cwd::new(),
+            history: History::new(),
+        }
+    }
+}
 
 struct LineBuffer {
     bytes: [u8; MAX_LINE_LEN],
@@ -99,7 +116,14 @@ fn parse_u64(text: &str) -> Option<u64> {
 }
 
 fn read_stdin_byte() -> Option<u8> {
-    None
+    let mut byte = [0u8; 1];
+    loop {
+        match user::read(user::FD_STDIN, &mut byte) {
+            Ok(0) => core::hint::spin_loop(),
+            Ok(_) => return Some(byte[0]),
+            Err(_) => return None,
+        }
+    }
 }
 
 fn read_line(buf: &mut LineBuffer) -> Option<&str> {
@@ -136,15 +160,20 @@ fn read_line(buf: &mut LineBuffer) -> Option<&str> {
     }
 }
 
-fn execute_builtin(cmd: &Command<'_>) -> Option<ExecOutcome> {
+fn execute_builtin(cmd: &Command<'_>, state: &mut ShellState) -> Option<ExecOutcome> {
     match cmd.name {
         "help" => {
             user::println!("Perintah bawaan nazo-os shell:");
             user::println!("  help          Tampilkan daftar perintah");
             user::println!("  echo [teks]   Cetak teks ke output");
+            user::println!("  pwd           Tampilkan direktori kerja saat ini");
+            user::println!("  cd [path]     Pindah direktori kerja");
+            user::println!("  history       Tampilkan riwayat perintah");
             user::println!("  clear         Bersihkan layar terminal");
             user::println!("  exit [kode]   Keluar dari shell");
-            user::println!("Program eksternal (mis. htop) akan berjalan setelah exec/wait siap.");
+            user::println!(
+                "Perintah lain dijalankan sebagai program eksternal (mis. ls, cat, htop)."
+            );
             Some(ExecOutcome::Continue)
         }
         "echo" => {
@@ -155,6 +184,29 @@ fn execute_builtin(cmd: &Command<'_>) -> Option<ExecOutcome> {
                 user::print!("{}", arg);
             }
             user::println!();
+            Some(ExecOutcome::Continue)
+        }
+        "pwd" => {
+            user::println!("{}", state.cwd.pwd());
+            Some(ExecOutcome::Continue)
+        }
+        "cd" => {
+            let target = cmd.args_slice().first().copied().unwrap_or("/");
+            if let Err(err) = state.cwd.cd(target) {
+                let reason = match err {
+                    PathError::TooLong => "path terlalu panjang",
+                    PathError::TooDeep => "path terlalu dalam",
+                };
+                user::println!("cd: {}: {}", target, reason);
+            }
+            Some(ExecOutcome::Continue)
+        }
+        "history" => {
+            for idx in 0..state.history.len() {
+                if let Some(entry) = state.history.get(idx) {
+                    user::println!("{:4}  {}", idx + 1, entry);
+                }
+            }
             Some(ExecOutcome::Continue)
         }
         "clear" => {
@@ -173,43 +225,73 @@ fn execute_builtin(cmd: &Command<'_>) -> Option<ExecOutcome> {
     }
 }
 
-fn execute_external(cmd: &Command<'_>) -> ExecOutcome {
-    user::println!(
-        "sh: perintah '{}' belum bisa dijalankan ({} argumen; exec/wait belum tersedia)",
-        cmd.name,
-        cmd.arg_count
-    );
+fn execute_external(cmd: &Command<'_>, cwd: &Cwd) -> ExecOutcome {
+    let mut path_buf = [0u8; MAX_PATH_LEN];
+    let path_len = match resolve_path(cwd.pwd(), cmd.name, &mut path_buf) {
+        Ok(len) => len,
+        Err(PathError::TooLong) => {
+            user::println!("sh: path '{}' terlalu panjang", cmd.name);
+            return ExecOutcome::Continue;
+        }
+        Err(PathError::TooDeep) => {
+            user::println!("sh: path '{}' terlalu dalam", cmd.name);
+            return ExecOutcome::Continue;
+        }
+    };
+    let Ok(resolved) = core::str::from_utf8(&path_buf[..path_len]) else {
+        user::println!("sh: path '{}' tidak valid", cmd.name);
+        return ExecOutcome::Continue;
+    };
+
+    match user::spawn(resolved) {
+        Ok(pid) => match user::wait(pid) {
+            Ok(0) => {}
+            Ok(code) => {
+                user::println!("sh: '{}' keluar dengan kode {}", resolved, code);
+            }
+            Err(err) => {
+                user::println!("sh: gagal menunggu '{}' (pid {}): {:?}", resolved, pid, err);
+            }
+        },
+        Err(Errno::NotFound) => {
+            user::println!("sh: perintah '{}' tidak ditemukan", cmd.name);
+        }
+        Err(err) => {
+            user::println!("sh: gagal menjalankan '{}': {:?}", resolved, err);
+        }
+    }
     ExecOutcome::Continue
 }
 
-fn run_line(line: &str) -> ExecOutcome {
+fn run_line(line: &str, state: &mut ShellState) -> ExecOutcome {
     let Some(cmd) = parse_command(line) else {
         return ExecOutcome::Continue;
     };
 
-    if let Some(outcome) = execute_builtin(&cmd) {
+    state.history.push(line);
+
+    if let Some(outcome) = execute_builtin(&cmd, state) {
         return outcome;
     }
 
-    execute_external(&cmd)
+    execute_external(&cmd, &state.cwd)
 }
 
 fn main() {
     user::println!("nazo-os shell (sh) v{}", env!("CARGO_PKG_VERSION"));
     user::println!("Ketik 'help' untuk daftar perintah.");
 
+    let mut state = ShellState::new();
     let mut line_buf = LineBuffer::new();
     loop {
-        user::print!("{}", PROMPT);
+        user::print!("nazo:{}> ", state.cwd.pwd());
         let Some(line) = read_line(&mut line_buf) else {
             user::println!();
-            user::println!(
-                "sh: stdin belum tersedia (menunggu SYS_READ di kernel/system library)."
-            );
+            user::println!("sh: gagal membaca stdin (fd 0).");
             break;
         };
 
-        if let ExecOutcome::Exit(code) = run_line(line) {
+        if let ExecOutcome::Exit(code) = run_line(line, &mut state) {
             user::exit(code);
         }
     }

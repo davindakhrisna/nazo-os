@@ -107,6 +107,25 @@ impl History {
         self.cursor = None;
     }
 
+    /// Jumlah perintah yang tersimpan di riwayat.
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Mengembalikan `true` jika riwayat kosong.
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Mengambil perintah berdasarkan urutan kronologis (0 = terlama).
+    pub fn get(&self, index: usize) -> Option<&str> {
+        if index >= self.count {
+            return None;
+        }
+        let offset_from_latest = self.count - 1 - index;
+        self.get_from_latest(offset_from_latest)
+    }
+
     fn get_from_latest(&self, offset: usize) -> Option<&str> {
         if offset >= self.count {
             return None;
