@@ -1,10 +1,6 @@
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use crate::boot;
 use crate::font;
 use crate::mem::SpinLock;
-
-static QUIET: AtomicBool = AtomicBool::new(true);
 
 #[derive(Clone, Copy)]
 struct Console {
@@ -17,6 +13,8 @@ struct Console {
     escape: u8,
     params: [u32; 4],
     param_count: usize,
+    cursor_visible: bool,
+    cursor_drawn: bool,
 }
 
 static CONSOLE: SpinLock<Option<Console>> = SpinLock::new(None);
@@ -49,7 +47,37 @@ impl Console {
         }
     }
 
+    fn fill_cell(&mut self, color: u32) {
+        for row in 0..font::HEIGHT as u64 {
+            for col in 0..font::WIDTH as u64 {
+                self.pixel(self.x + col, self.y + row, color);
+            }
+        }
+    }
+
+    fn draw_cursor(&mut self) {
+        if self.cursor_visible {
+            self.fill_cell(0x00ff_ffff);
+            self.cursor_drawn = true;
+        }
+    }
+
+    fn erase_cursor(&mut self) {
+        if self.cursor_drawn {
+            self.fill_cell(0);
+            self.cursor_drawn = false;
+        }
+    }
+
     fn put_char(&mut self, byte: u8) {
+        self.erase_cursor();
+        self.put_char_raw(byte);
+        if byte == b'\n' || byte >= 0x20 {
+            self.draw_cursor();
+        }
+    }
+
+    fn put_char_raw(&mut self, byte: u8) {
         match self.escape {
             0 => {
                 if byte == 0x1b {
@@ -205,11 +233,6 @@ pub fn init() {
         return;
     }
 
-    let debug = boot::cmdline()
-        .split_whitespace()
-        .any(|arg| arg == "nazo.debug");
-    QUIET.store(!debug, Ordering::Relaxed);
-
     {
         let mut guard = CONSOLE.lock();
         *guard = Some(Console {
@@ -222,6 +245,8 @@ pub fn init() {
             escape: 0,
             params: [0; 4],
             param_count: 0,
+            cursor_visible: false,
+            cursor_drawn: false,
         });
     }
 
@@ -276,18 +301,20 @@ pub fn init() {
         info.width / font::WIDTH as u64,
         info.height / font::HEIGHT as u64,
         splash,
-        if debug { "debug" } else { "senyap" }
+        "teks"
     );
     crate::println!(
         "fb: self-check kebocoran {} piksel",
         after.saturating_sub(before)
     );
+    with_console(|screen| {
+        screen.cursor_visible = true;
+        screen.draw_cursor();
+    });
 }
 
 pub fn put_byte(byte: u8) {
-    if !QUIET.load(Ordering::Relaxed) {
-        with_console(|screen| screen.put_char(byte));
-    }
+    with_console(|screen| screen.put_char(byte));
 }
 
 pub fn status(text: &str) {
