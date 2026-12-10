@@ -1,6 +1,7 @@
 use crate::console::inb;
 use crate::mem::SpinLock;
 use crate::println;
+use core::arch::asm;
 
 const RING_CAP: usize = 64;
 
@@ -185,6 +186,21 @@ pub fn read_stdin(buf: &mut [u8]) -> usize {
         }
     }
     written
+}
+
+pub fn read_stdin_blocking(buf: &mut [u8]) -> usize {
+    if buf.is_empty() {
+        return 0;
+    }
+    loop {
+        let read = read_stdin(buf);
+        if read > 0 {
+            return read;
+        }
+        unsafe {
+            asm!("sti; hlt; cli", options(nomem, nostack));
+        }
+    }
 }
 
 pub fn inject(bytes: &[u8]) {
