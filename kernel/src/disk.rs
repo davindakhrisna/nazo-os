@@ -2,6 +2,7 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::console::{inb, outb};
+use crate::mem::SpinLock;
 use crate::println;
 
 const PCI_CONFIG_ADDR: u16 = 0xCF8;
@@ -17,11 +18,14 @@ const ATA_STATUS_CMD: u16 = 0x1F7;
 
 const ATA_CMD_READ_SECTORS_EXT: u8 = 0x24;
 const ATA_CMD_WRITE_SECTORS_EXT: u8 = 0x34;
+const ATA_CMD_CACHE_FLUSH_EXT: u8 = 0xEA;
 const ATA_SR_BSY: u8 = 0x80;
 const ATA_SR_DRQ: u8 = 0x08;
 const ATA_SR_ERR: u8 = 0x01;
 
 static IRQ14_FIRED: AtomicBool = AtomicBool::new(false);
+static DISK_LOCK: SpinLock<()> = SpinLock::new(());
+static PARTITIONS: SpinLock<[Option<PartitionEntry>; 4]> = SpinLock::new([None; 4]);
 
 pub fn on_irq14() {
     IRQ14_FIRED.store(true, Ordering::Release);
@@ -35,12 +39,26 @@ pub struct PartitionEntry {
     pub sector_count: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum DiskError {
+    NoDrive,
+    BufferTooSmall,
+    InvalidCount,
+    OutOfBounds,
+    IoError,
+    Timeout,
+}
+
 #[allow(dead_code)]
 pub trait BlockDevice {
     fn sector_size(&self) -> usize;
-    fn read_sector(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), &'static str>;
-    fn read_sectors(&self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), &'static str>;
-    fn write_sectors(&self, lba: u64, count: u16, buf: &[u8]) -> Result<(), &'static str>;
+    fn block_count(&self) -> u64;
+    fn read_sector(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), DiskError>;
+    fn write_sector(&self, lba: u64, buf: &[u8; 512]) -> Result<(), DiskError>;
+    fn read_sectors(&self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), DiskError>;
+    fn write_sectors(&self, lba: u64, count: u16, buf: &[u8]) -> Result<(), DiskError>;
+    fn flush(&self) -> Result<(), DiskError>;
 }
 
 unsafe fn outw(port: u16, val: u16) {
@@ -119,66 +137,82 @@ impl BlockDevice for AtaPio {
         512
     }
 
-    fn read_sector(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), &'static str> {
+    fn block_count(&self) -> u64 {
+        u64::MAX
+    }
+
+    fn read_sector(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), DiskError> {
+        self.read_sectors(lba, 1, buf)
+    }
+
+    fn write_sector(&self, lba: u64, buf: &[u8; 512]) -> Result<(), DiskError> {
+        self.write_sectors(lba, 1, buf)
+    }
+
+    fn read_sectors(&self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), DiskError> {
+        if count == 0 {
+            return Err(DiskError::InvalidCount);
+        }
+        if buf.len() < (count as usize) * 512 {
+            return Err(DiskError::BufferTooSmall);
+        }
+        let _guard = DISK_LOCK.lock();
         unsafe {
             let status = inb(ATA_STATUS_CMD);
             if status == 0xFF || status == 0x00 {
-                return Err("no primary ATA drive present");
+                return Err(DiskError::NoDrive);
             }
-
             outb(ATA_DRIVE_SELECT, 0x40);
-
-            outb(ATA_SECTOR_COUNT, 0);
+            outb(ATA_SECTOR_COUNT, ((count >> 8) & 0xFF) as u8);
             outb(ATA_LBA_LOW, ((lba >> 24) & 0xFF) as u8);
             outb(ATA_LBA_MID, ((lba >> 32) & 0xFF) as u8);
             outb(ATA_LBA_HIGH, ((lba >> 40) & 0xFF) as u8);
 
-            outb(ATA_SECTOR_COUNT, 1);
+            outb(ATA_SECTOR_COUNT, (count & 0xFF) as u8);
             outb(ATA_LBA_LOW, (lba & 0xFF) as u8);
             outb(ATA_LBA_MID, ((lba >> 8) & 0xFF) as u8);
             outb(ATA_LBA_HIGH, ((lba >> 16) & 0xFF) as u8);
 
             outb(ATA_STATUS_CMD, ATA_CMD_READ_SECTORS_EXT);
 
-            for _ in 0..100_000 {
-                let st = inb(ATA_STATUS_CMD);
-                if (st & ATA_SR_ERR) != 0 {
-                    return Err("ATA read error");
-                }
-                if (st & ATA_SR_BSY) == 0 && (st & ATA_SR_DRQ) != 0 {
-                    for i in 0..256 {
-                        let word = inw(ATA_DATA);
-                        buf[i * 2] = (word & 0xFF) as u8;
-                        buf[i * 2 + 1] = (word >> 8) as u8;
+            for s in 0..count as usize {
+                let mut ready = false;
+                for _ in 0..100_000 {
+                    let st = inb(ATA_STATUS_CMD);
+                    if (st & ATA_SR_ERR) != 0 {
+                        return Err(DiskError::IoError);
                     }
-                    return Ok(());
+                    if (st & ATA_SR_BSY) == 0 && (st & ATA_SR_DRQ) != 0 {
+                        ready = true;
+                        break;
+                    }
+                }
+                if !ready {
+                    return Err(DiskError::Timeout);
+                }
+                let off = s * 512;
+                for i in 0..256 {
+                    let word = inw(ATA_DATA);
+                    buf[off + i * 2] = (word & 0xFF) as u8;
+                    buf[off + i * 2 + 1] = (word >> 8) as u8;
                 }
             }
-            Err("ATA read timeout")
+            Ok(())
         }
     }
 
-    fn read_sectors(&self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), &'static str> {
-        if count == 0 || buf.len() < (count as usize) * 512 {
-            return Err("buffer too small");
+    fn write_sectors(&self, lba: u64, count: u16, buf: &[u8]) -> Result<(), DiskError> {
+        if count == 0 {
+            return Err(DiskError::InvalidCount);
         }
-        for s in 0..count {
-            let off = (s as usize) * 512;
-            let mut sec = [0u8; 512];
-            self.read_sector(lba + s as u64, &mut sec)?;
-            buf[off..off + 512].copy_from_slice(&sec);
+        if buf.len() < (count as usize) * 512 {
+            return Err(DiskError::BufferTooSmall);
         }
-        Ok(())
-    }
-
-    fn write_sectors(&self, lba: u64, count: u16, buf: &[u8]) -> Result<(), &'static str> {
-        if count == 0 || buf.len() < (count as usize) * 512 {
-            return Err("buffer too small");
-        }
+        let _guard = DISK_LOCK.lock();
         unsafe {
             let status = inb(ATA_STATUS_CMD);
             if status == 0xFF || status == 0x00 {
-                return Err("no primary ATA drive present");
+                return Err(DiskError::NoDrive);
             }
             IRQ14_FIRED.store(false, Ordering::Release);
             outb(ATA_DRIVE_SELECT, 0x40);
@@ -199,7 +233,7 @@ impl BlockDevice for AtaPio {
                 for _ in 0..100_000 {
                     let st = inb(ATA_STATUS_CMD);
                     if (st & ATA_SR_ERR) != 0 {
-                        return Err("ATA write error");
+                        return Err(DiskError::IoError);
                     }
                     if (st & ATA_SR_BSY) == 0 && (st & ATA_SR_DRQ) != 0 {
                         ready = true;
@@ -207,7 +241,7 @@ impl BlockDevice for AtaPio {
                     }
                 }
                 if !ready {
-                    return Err("ATA write timeout");
+                    return Err(DiskError::Timeout);
                 }
                 let off = s * 512;
                 for i in 0..256 {
@@ -216,6 +250,28 @@ impl BlockDevice for AtaPio {
                 }
             }
             Ok(())
+        }
+    }
+
+    fn flush(&self) -> Result<(), DiskError> {
+        let _guard = DISK_LOCK.lock();
+        unsafe {
+            let status = inb(ATA_STATUS_CMD);
+            if status == 0xFF || status == 0x00 {
+                return Err(DiskError::NoDrive);
+            }
+            outb(ATA_DRIVE_SELECT, 0x40);
+            outb(ATA_STATUS_CMD, ATA_CMD_CACHE_FLUSH_EXT);
+            for _ in 0..100_000 {
+                let st = inb(ATA_STATUS_CMD);
+                if (st & ATA_SR_ERR) != 0 {
+                    return Err(DiskError::IoError);
+                }
+                if (st & ATA_SR_BSY) == 0 {
+                    return Ok(());
+                }
+            }
+            Err(DiskError::Timeout)
         }
     }
 }
@@ -252,6 +308,159 @@ pub fn parse_mbr_partitions(sector0: &[u8; 512]) -> [Option<PartitionEntry>; 4] 
     parts
 }
 
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub struct PartitionDevice {
+    pub part_index: usize,
+    pub part_type: u8,
+    pub start_lba: u64,
+    pub sector_count: u64,
+}
+
+impl PartitionDevice {
+    fn check_bounds(&self, lba: u64, count: u64) -> Result<u64, DiskError> {
+        let end = lba.checked_add(count).ok_or(DiskError::OutOfBounds)?;
+        if end > self.sector_count {
+            return Err(DiskError::OutOfBounds);
+        }
+        self.start_lba.checked_add(lba).ok_or(DiskError::OutOfBounds)
+    }
+}
+
+impl BlockDevice for PartitionDevice {
+    fn sector_size(&self) -> usize {
+        512
+    }
+
+    fn block_count(&self) -> u64 {
+        self.sector_count
+    }
+
+    fn read_sector(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), DiskError> {
+        let abs_lba = self.check_bounds(lba, 1)?;
+        AtaPio.read_sector(abs_lba, buf)
+    }
+
+    fn write_sector(&self, lba: u64, buf: &[u8; 512]) -> Result<(), DiskError> {
+        let abs_lba = self.check_bounds(lba, 1)?;
+        AtaPio.write_sector(abs_lba, buf)
+    }
+
+    fn read_sectors(&self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), DiskError> {
+        if count == 0 {
+            return Err(DiskError::InvalidCount);
+        }
+        let abs_lba = self.check_bounds(lba, count as u64)?;
+        AtaPio.read_sectors(abs_lba, count, buf)
+    }
+
+    fn write_sectors(&self, lba: u64, count: u16, buf: &[u8]) -> Result<(), DiskError> {
+        if count == 0 {
+            return Err(DiskError::InvalidCount);
+        }
+        let abs_lba = self.check_bounds(lba, count as u64)?;
+        AtaPio.write_sectors(abs_lba, count, buf)
+    }
+
+    fn flush(&self) -> Result<(), DiskError> {
+        AtaPio.flush()
+    }
+}
+
+#[allow(dead_code)]
+pub fn sector_size() -> usize {
+    512
+}
+
+#[allow(dead_code)]
+pub fn partition(index: usize) -> Option<PartitionDevice> {
+    if index >= 4 {
+        return None;
+    }
+    let parts = PARTITIONS.lock();
+    parts[index].map(|p| PartitionDevice {
+        part_index: index,
+        part_type: p.part_type,
+        start_lba: p.start_lba,
+        sector_count: p.sector_count,
+    })
+}
+
+#[allow(dead_code)]
+pub fn partition_count() -> usize {
+    let parts = PARTITIONS.lock();
+    parts.iter().filter(|p| p.is_some()).count()
+}
+
+#[allow(dead_code)]
+pub fn block_count(part_index: usize) -> Option<u64> {
+    partition(part_index).map(|p| p.block_count())
+}
+
+#[allow(dead_code)]
+pub fn read_sector(lba: u64, buf: &mut [u8; 512]) -> Result<(), DiskError> {
+    AtaPio.read_sector(lba, buf)
+}
+
+#[allow(dead_code)]
+pub fn write_sector(lba: u64, buf: &[u8; 512]) -> Result<(), DiskError> {
+    AtaPio.write_sector(lba, buf)
+}
+
+#[allow(dead_code)]
+pub fn read_sectors(lba: u64, count: u16, buf: &mut [u8]) -> Result<(), DiskError> {
+    AtaPio.read_sectors(lba, count, buf)
+}
+
+#[allow(dead_code)]
+pub fn write_sectors(lba: u64, count: u16, buf: &[u8]) -> Result<(), DiskError> {
+    AtaPio.write_sectors(lba, count, buf)
+}
+
+#[allow(dead_code)]
+pub fn flush() -> Result<(), DiskError> {
+    AtaPio.flush()
+}
+
+fn self_test_read_write_back() {
+    let mut orig = [0u8; 512];
+    if let Err(e) = read_sector(1, &mut orig) {
+        println!("disk: self-test skipped ({:?})", e);
+        return;
+    }
+
+    let mut pattern = [0u8; 512];
+    for (i, b) in pattern.iter_mut().enumerate() {
+        *b = ((i ^ 0xA5) & 0xFF) as u8;
+    }
+
+    if let Err(e) = write_sector(1, &pattern) {
+        println!("disk: self-test write gagal ({:?})", e);
+        return;
+    }
+    if let Err(e) = flush() {
+        println!("disk: self-test flush gagal ({:?})", e);
+        return;
+    }
+
+    let mut readback = [0u8; 512];
+    if let Err(e) = read_sector(1, &mut readback) {
+        println!("disk: self-test readback gagal ({:?})", e);
+        return;
+    }
+
+    let ok = readback == pattern;
+    // Kembalikan isi asli LBA 1 agar tidak merusak disk
+    let _ = write_sector(1, &orig);
+    let _ = flush();
+
+    if ok {
+        println!("disk: self-test write/flush/readback LBA 1 ok");
+    } else {
+        println!("disk: self-test readback mismatch!");
+    }
+}
+
 pub fn init() {
     pci_scan_storage();
 
@@ -263,7 +472,9 @@ pub fn init() {
             let sig1 = sector0[511];
             if sig0 == 0x55 && sig1 == 0xAA {
                 println!("disk: LBA0 read ok, boot signature 0x55AA");
-                for (i, part) in parse_mbr_partitions(&sector0).iter().enumerate() {
+                let parsed = parse_mbr_partitions(&sector0);
+                *PARTITIONS.lock() = parsed;
+                for (i, part) in parsed.iter().enumerate() {
                     if let Some(p) = part {
                         println!(
                             "disk: part{} type=0x{:02x} lba={} sectors={}",
@@ -277,9 +488,10 @@ pub fn init() {
                     sig0, sig1
                 );
             }
+            self_test_read_write_back();
         }
         Err(err) => {
-            println!("disk: {}", err);
+            println!("disk: {:?}", err);
         }
     }
 }
