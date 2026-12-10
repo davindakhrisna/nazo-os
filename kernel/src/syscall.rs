@@ -2,7 +2,7 @@ use core::arch::asm;
 
 use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETPID,
-    SYS_OPEN, SYS_PIPE, SYS_READ, SYS_WAIT, SYS_WRITE,
+    SYS_OPEN, SYS_PIPE, SYS_READ, SYS_SPAWN, SYS_WAIT, SYS_WRITE,
 };
 
 use crate::console;
@@ -101,6 +101,7 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
         SYS_CLOSE => sys_close(frame.rdi),
         SYS_BRK => sys_brk(frame.rdi),
         SYS_PIPE => sys_pipe(frame.rdi, frame.cs),
+        SYS_SPAWN => sys_spawn(frame.rdi, frame.rsi, frame.cs),
         _ => errno(Errno::InvalidArgument),
     }
 }
@@ -204,6 +205,16 @@ fn sys_read(fd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
     }
     match crate::task::fd_read(fd, buffer) {
         Ok(read) => read as u64,
+        Err(err) => errno(err),
+    }
+}
+
+fn sys_spawn(ptr: u64, len: u64, cs: u64) -> u64 {
+    let Some(path) = user_str(ptr, len, cs) else {
+        return errno(Errno::InvalidArgument);
+    };
+    match crate::elf::spawn(path) {
+        Ok(pid) => pid as u64,
         Err(err) => errno(err),
     }
 }
