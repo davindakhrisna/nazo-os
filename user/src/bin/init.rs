@@ -175,6 +175,16 @@ fn main() {
     }
     user::println!("init: sync {:?}", user::sync());
 
+    if user::open("/poweroff", 0).is_ok() {
+        match user::spawn("/boom") {
+            Ok(pid) => {
+                let code = user::wait(pid).unwrap_or(u64::MAX);
+                user::println!("init: anak fault keluar kode {}", code);
+            }
+            Err(err) => user::println!("init: spawn /boom gagal: {:?}", err),
+        }
+    }
+
     user::println!("init: menjalankan {}", SHELL_PATH);
     if let Err(err) = user::exec(SHELL_PATH) {
         user::eprint!("init: gagal menjalankan {}: {:?}\n", SHELL_PATH, err);

@@ -149,15 +149,36 @@ fn sys_write(fd: u64, buf: u64, len: u64, cs: u64) -> u64 {
     }
 }
 
-fn user_str(ptr: u64, len: u64, cs: u64) -> Option<&'static str> {
-    if len == 0 || len > 256 {
+const PATH_MAX: usize = 256;
+
+struct UserPath {
+    buffer: [u8; PATH_MAX],
+    len: usize,
+}
+
+impl UserPath {
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buffer[..self.len]).unwrap_or("")
+    }
+}
+
+fn user_path(ptr: u64, len: u64, cs: u64) -> Option<UserPath> {
+    if len == 0 || len > PATH_MAX as u64 {
         return None;
     }
     if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, len, false) {
         return None;
     }
-    let bytes = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
-    core::str::from_utf8(bytes).ok()
+
+    let mut buffer = [0u8; PATH_MAX];
+    unsafe {
+        core::ptr::copy_nonoverlapping(ptr as *const u8, buffer.as_mut_ptr(), len as usize);
+    }
+    let len = len as usize;
+    if core::str::from_utf8(&buffer[..len]).is_err() {
+        return None;
+    }
+    Some(UserPath { buffer, len })
 }
 
 const USER_HEAP_BASE: u64 = 0x0100_0000;
@@ -197,9 +218,10 @@ fn sys_brk(addr: u64) -> u64 {
 }
 
 fn sys_open(ptr: u64, len: u64, flags: u64, cs: u64) -> u64 {
-    let Some(path) = user_str(ptr, len, cs) else {
+    let Some(path) = user_path(ptr, len, cs) else {
         return errno(Errno::InvalidArgument);
     };
+    let path = path.as_str();
     if flags & 1 != 0 {
         let _ = crate::fs::create(path, false);
     }
@@ -221,20 +243,20 @@ fn sys_open(ptr: u64, len: u64, flags: u64, cs: u64) -> u64 {
 }
 
 fn sys_mkdir(ptr: u64, len: u64, cs: u64) -> u64 {
-    let Some(path) = user_str(ptr, len, cs) else {
+    let Some(path) = user_path(ptr, len, cs) else {
         return errno(Errno::InvalidArgument);
     };
-    match crate::fs::create(path, true) {
+    match crate::fs::create(path.as_str(), true) {
         Ok(_) => 0,
         Err(err) => errno(err),
     }
 }
 
 fn sys_unlink(ptr: u64, len: u64, cs: u64) -> u64 {
-    let Some(path) = user_str(ptr, len, cs) else {
+    let Some(path) = user_path(ptr, len, cs) else {
         return errno(Errno::InvalidArgument);
     };
-    match crate::fs::unlink(path) {
+    match crate::fs::unlink(path.as_str()) {
         Ok(()) => 0,
         Err(err) => errno(err),
     }
@@ -258,13 +280,13 @@ fn sys_read(fd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
 }
 
 fn sys_stat(ptr: u64, len: u64, out: u64, cs: u64) -> u64 {
-    let Some(path) = user_str(ptr, len, cs) else {
+    let Some(path) = user_path(ptr, len, cs) else {
         return errno(Errno::InvalidArgument);
     };
     if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(out, 16, true) {
         return errno(Errno::InvalidArgument);
     }
-    let Some(data) = crate::fs::find(path) else {
+    let Some(data) = crate::fs::find(path.as_str()) else {
         return errno(Errno::NotFound);
     };
     unsafe {
@@ -276,10 +298,10 @@ fn sys_stat(ptr: u64, len: u64, out: u64, cs: u64) -> u64 {
 }
 
 fn sys_spawn(ptr: u64, len: u64, cs: u64) -> u64 {
-    let Some(path) = user_str(ptr, len, cs) else {
+    let Some(path) = user_path(ptr, len, cs) else {
         return errno(Errno::InvalidArgument);
     };
-    match crate::elf::spawn(path) {
+    match crate::elf::spawn(path.as_str()) {
         Ok(pid) => pid as u64,
         Err(err) => errno(err),
     }
@@ -308,17 +330,10 @@ fn sys_close(fd: u64) -> u64 {
 }
 
 fn sys_exec(frame: &mut Frame, ptr: u64, len: u64) -> u64 {
-    if len == 0
-        || len > 256
-        || (frame.cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, len, false))
-    {
-        return errno(Errno::InvalidArgument);
-    }
-    let bytes = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
-    let Ok(path) = core::str::from_utf8(bytes) else {
+    let Some(path) = user_path(ptr, len, frame.cs) else {
         return errno(Errno::InvalidArgument);
     };
-    match crate::elf::exec(frame, path) {
+    match crate::elf::exec(frame, path.as_str()) {
         Ok(()) => 0,
         Err(err) => errno(err),
     }

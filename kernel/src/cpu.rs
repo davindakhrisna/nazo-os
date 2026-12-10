@@ -546,6 +546,14 @@ unsafe extern "C" fn exception_common() {
 }
 
 extern "C" fn exception_handler(frame: &ExceptionFrame) -> ! {
+    if frame.cs & 0x3 == 0x3 {
+        println!(
+            "user: fault vector {} rip=0x{:x} err=0x{:x}",
+            frame.vector, frame.rip, frame.error_code
+        );
+        crate::task::exit_current(128 + frame.vector);
+    }
+
     let name = match frame.vector {
         0 => "#DE Divide Error",
         2 => "NMI Non-Maskable Interrupt",
