@@ -242,8 +242,8 @@ smoke() {
 	if [[ "$rc" -eq 124 ]]; then
 		echo "error: timeout ${limit}s, kernel tidak selesai boot" >&2
 		failed=1
-	elif [[ "$rc" -ne 33 ]]; then
-		echo "error: QEMU keluar dengan status $rc, seharusnya 33 dari isa-debug-exit" >&2
+	elif [[ "$rc" -ne 33 && "$rc" -ne 0 ]]; then
+		echo "error: QEMU keluar dengan status $rc, seharusnya 33 atau 0 (ACPI shutdown)" >&2
 		failed=1
 	fi
 	for line in "${expected[@]}"; do
