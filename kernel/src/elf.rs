@@ -269,7 +269,31 @@ fn read_u32(space: &AddressSpace, virt: u64) -> u32 {
     unsafe { ptr::read_unaligned(mem::phys_to_virt(phys) as *const u32) }
 }
 
+pub fn spawn(path: &str) -> Result<usize, shared::Errno> {
+    let Some(data) = crate::fs::find(path) else {
+        return Err(shared::Errno::NotFound);
+    };
+    let Some(mut space) = AddressSpace::new_user() else {
+        return Err(shared::Errno::OutOfMemory);
+    };
+    let image = match load(data, &mut space) {
+        Ok(image) => image,
+        Err(_) => {
+            space.destroy();
+            return Err(shared::Errno::InvalidArgument);
+        }
+    };
+    let pml4 = space.pml4_phys;
+    let Some(id) = crate::task::spawn_user(image.entry, image.stack_top, pml4) else {
+        space.destroy();
+        return Err(shared::Errno::OutOfMemory);
+    };
+    println!("elf: spawn {} -> PID {}", path, id);
+    Ok(id)
+}
+
 pub fn init() {
+    let base_free = crate::mem::frame_stats().free;
     let Some(data) = crate::fs::find(PATH_INIT) else {
         println!("elf: {} tidak ada di ramfs", PATH_INIT);
         return;
@@ -311,6 +335,7 @@ pub fn init() {
         space.destroy();
         return;
     };
+    crate::keyboard::inject(b"halo\n");
     crate::task::mark_init(id);
     crate::task::yield_now();
     while !crate::task::is_finished(id) {
@@ -320,11 +345,14 @@ pub fn init() {
         core::arch::asm!("sti", options(nomem, nostack));
     }
     println!("elf: task user {} selesai di Ring 3", id);
-    let final_pml4 = crate::task::pml4_of(id);
-    AddressSpace {
-        pml4_phys: final_pml4,
-    }
-    .destroy();
+    let freed = crate::mem::frame_stats().free;
+    println!(
+        "elf: cleanup PID {} frame bebas {} (awal {} delta {})",
+        id,
+        freed,
+        base_free,
+        freed as isize - base_free as isize
+    );
 }
 
 pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared::Errno> {

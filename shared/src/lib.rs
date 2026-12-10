@@ -23,6 +23,7 @@ pub const SYS_TIME: u64 = 10;
 pub const SYS_STAT: u64 = 11;
 pub const SYS_SEEK: u64 = 12;
 pub const SYS_DUP: u64 = 13;
+pub const SYS_SPAWN: u64 = 14;
 
 pub const FD_STDIN: u64 = 0;
 pub const FD_STDOUT: u64 = 1;

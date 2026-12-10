@@ -15,7 +15,7 @@ pub enum TaskState {
     Ready,
     Running,
     Blocked,
-    Dead,
+    Zombie,
 }
 
 #[repr(C)]
@@ -100,6 +100,7 @@ struct Task {
     pml4: u64,
     exit_code: u64,
     waiting_for: usize,
+    parent: usize,
     fds: [Fd; MAX_FDS],
     brk: u64,
 }
@@ -114,6 +115,7 @@ impl Task {
             pml4: 0,
             exit_code: 0,
             waiting_for: 0,
+            parent: 0,
             fds: [Fd::empty(); MAX_FDS],
             brk: 0,
         }
@@ -122,6 +124,8 @@ impl Task {
 
 static mut TASKS: [Task; MAX_TASKS] = [Task::empty(); MAX_TASKS];
 static mut INIT_TASK: usize = usize::MAX;
+static mut KERNEL_PML4: u64 = 0;
+static mut PENDING_FREE: u64 = 0;
 static mut USER_ENTRY: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut USER_STACK: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut STACKS: [[u8; STACK_SIZE]; MAX_TASKS] = [[0; STACK_SIZE]; MAX_TASKS];
@@ -172,7 +176,8 @@ fn user_trampoline() {
 }
 
 pub fn spawn_user(entry: u64, stack: u64, pml4: u64) -> Option<usize> {
-    let id = spawn_in(user_trampoline, pml4)?;
+    let parent = unsafe { CURRENT_TASK };
+    let id = spawn_in(user_trampoline, pml4, parent)?;
     unsafe {
         USER_ENTRY[id] = entry;
         USER_STACK[id] = stack;
@@ -196,6 +201,7 @@ pub fn init() {
         TASKS[0].state = TaskState::Running;
         TASKS[0].fpu = FpuState::default_state();
         TASKS[0].pml4 = mem::AddressSpace::current().pml4_phys;
+        KERNEL_PML4 = TASKS[0].pml4;
         CURRENT_TASK = 0;
     }
     SCHEDULER_READY.store(true, Ordering::Release);
@@ -208,13 +214,13 @@ pub fn init() {
 
 #[allow(dead_code)]
 pub fn spawn(entry: fn()) -> Option<usize> {
-    spawn_in(entry, mem::AddressSpace::current().pml4_phys)
+    spawn_in(entry, mem::AddressSpace::current().pml4_phys, 0)
 }
 
-fn spawn_in(entry: fn(), pml4: u64) -> Option<usize> {
+fn spawn_in(entry: fn(), pml4: u64, parent: usize) -> Option<usize> {
     unsafe {
         for id in 1..MAX_TASKS {
-            if matches!(TASKS[id].state, TaskState::Unused | TaskState::Dead) {
+            if matches!(TASKS[id].state, TaskState::Unused) {
                 let stack_top = core::ptr::addr_of!(STACKS[id]) as u64 + STACK_SIZE as u64;
 
                 let rsp = (stack_top - 8) as *mut u64;
@@ -231,6 +237,7 @@ fn spawn_in(entry: fn(), pml4: u64) -> Option<usize> {
                     pml4,
                     exit_code: 0,
                     waiting_for: 0,
+                    parent,
                     fds: [Fd::empty(); MAX_FDS],
                     brk: 0,
                 };
@@ -281,6 +288,12 @@ fn schedule() {
             .activate();
         }
 
+        if PENDING_FREE != 0 && PENDING_FREE != next_pml4 && PENDING_FREE != KERNEL_PML4 {
+            let pml4 = PENDING_FREE;
+            PENDING_FREE = 0;
+            mem::AddressSpace { pml4_phys: pml4 }.destroy();
+        }
+
         let old_fpu = core::ptr::addr_of_mut!(TASKS[prev].fpu.data);
         let new_fpu = core::ptr::addr_of!(TASKS[next].fpu.data);
         asm!("fxsave64 [{}]", in(reg) old_fpu, options(nostack, preserves_flags));
@@ -298,17 +311,36 @@ pub fn yield_now() {
 }
 
 pub fn is_finished(id: usize) -> bool {
-    id < MAX_TASKS && unsafe { matches!(TASKS[id].state, TaskState::Dead | TaskState::Unused) }
+    id < MAX_TASKS && unsafe { matches!(TASKS[id].state, TaskState::Zombie | TaskState::Unused) }
 }
 
 pub fn on_timer_tick() {
     schedule();
 }
 
+fn release_fds(id: usize) {
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        for fd in (*tasks)[id].fds.iter_mut() {
+            if fd.used {
+                if let FdKind::Pipe { pipe, read } = fd.kind {
+                    crate::pipe::close(pipe, read);
+                }
+                *fd = Fd::empty();
+            }
+        }
+    }
+}
+
 pub fn exit_current(code: u64) -> ! {
     unsafe {
         let id = CURRENT_TASK;
-        TASKS[id].state = TaskState::Dead;
+        release_fds(id);
+        let pml4 = TASKS[id].pml4;
+        if pml4 != 0 && KERNEL_PML4 != 0 && pml4 != KERNEL_PML4 {
+            PENDING_FREE = pml4;
+        }
+        TASKS[id].state = TaskState::Zombie;
         TASKS[id].exit_code = code;
         if INIT_TASK == id {
             if code == 0 {
@@ -510,9 +542,16 @@ pub fn wait_for(pid: usize) -> Option<u64> {
         return None;
     }
     unsafe {
+        if TASKS[pid].parent != CURRENT_TASK {
+            return None;
+        }
         match TASKS[pid].state {
             TaskState::Unused => return None,
-            TaskState::Dead => return Some(TASKS[pid].exit_code),
+            TaskState::Zombie => {
+                let code = TASKS[pid].exit_code;
+                TASKS[pid] = Task::empty();
+                return Some(code);
+            }
             _ => {}
         }
         let me = CURRENT_TASK;
@@ -574,7 +613,7 @@ fn test_address_space() {
     }
 
     let pml4 = space.pml4_phys;
-    let Some(id) = spawn_in(user_space_probe, pml4) else {
+    let Some(id) = spawn_in(user_space_probe, pml4, 0) else {
         space.destroy();
         return;
     };

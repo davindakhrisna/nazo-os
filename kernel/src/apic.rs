@@ -232,7 +232,7 @@ pub fn init() {
         lapic_write(LAPIC_SVR, 0x100 | 0xFF);
 
         lapic_write(LAPIC_TIMER_DIV, 0x03);
-        lapic_write(LAPIC_LVT_TIMER, 0x20000 | 32);
+        lapic_write(LAPIC_LVT_TIMER, 0x20000 | 48);
         lapic_write(LAPIC_TIMER_INITCNT, 100_000);
     }
 

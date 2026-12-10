@@ -88,8 +88,30 @@ fn main() {
         Err(err) => user::println!("init: seek/dup gagal: {:?}", err),
     }
 
+    user::println!(
+        "init: pointer liar -> {:?}",
+        user::syscall3(user::SYS_WRITE, 1, 0xdead_0000, 8)
+    );
+
+    let mut stdin = [0u8; 8];
+    match user::read(0, &mut stdin) {
+        Ok(read) => {
+            let text = core::str::from_utf8(&stdin[..read as usize]).unwrap_or("?");
+            user::println!("init: stdin {} byte {:?}", read, text);
+        }
+        Err(err) => user::println!("init: stdin gagal: {:?}", err),
+    }
+
     let mut probe = [0u8; 1];
     user::println!("init: read(99) -> {:?}", user::read(99, &mut probe));
+
+    match user::spawn("/help") {
+        Ok(pid) => {
+            let code = user::wait(pid).unwrap_or(u64::MAX);
+            user::println!("init: spawn /help pid {} selesai kode {}", pid, code);
+        }
+        Err(err) => user::println!("init: spawn gagal: {:?}", err),
+    }
 
     user::println!("init: menjalankan {}", SHELL_PATH);
     if let Err(err) = user::exec(SHELL_PATH) {
