@@ -223,21 +223,16 @@ fn send_ethernet_locked(
     true
 }
 
-#[allow(dead_code)]
-pub fn send_ethernet(dst_mac: [u8; 6], ethertype: u16, payload: &[u8]) -> bool {
-    let mut guard = NET.lock();
-    let Some(net) = guard.as_mut() else {
-        return false;
-    };
-    send_ethernet_locked(net, dst_mac, ethertype, payload)
+pub fn info() -> Option<([u8; 6], [u8; 4], [u8; 4])> {
+    NET.lock().as_ref().map(|net| (net.mac, OUR_IP, GATEWAY_IP))
 }
 
 static ARP_SENT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-pub fn probe_task() {
-    for _ in 0..30 {
+pub fn service_task() {
+    loop {
         poll();
-        crate::task::sleep_current(200);
+        crate::task::sleep_current(50);
     }
 }
 
@@ -249,7 +244,6 @@ pub fn poll() {
     poll_rx();
 }
 
-#[allow(dead_code)]
 pub fn send_arp_request(target_ip: [u8; 4]) -> bool {
     let mut guard = NET.lock();
     let Some(net) = guard.as_mut() else {
@@ -290,47 +284,6 @@ fn send_ipv4_locked(
     pkt[10..12].copy_from_slice(&csum.to_be_bytes());
     pkt[20..total_len].copy_from_slice(payload);
     send_ethernet_locked(net, dst_mac, ETHERTYPE_IPV4, &pkt[..total_len])
-}
-
-#[allow(dead_code)]
-pub fn send_ipv4(dst_mac: [u8; 6], dst_ip: [u8; 4], proto: u8, payload: &[u8]) -> bool {
-    let mut guard = NET.lock();
-    let Some(net) = guard.as_mut() else {
-        return false;
-    };
-    send_ipv4_locked(net, dst_mac, dst_ip, proto, payload)
-}
-
-#[allow(dead_code)]
-pub fn send_ping(dst_mac: [u8; 6], dst_ip: [u8; 4], seq: u16) -> bool {
-    let mut icmp = [0u8; 12];
-    icmp[0] = 8;
-    icmp[4..6].copy_from_slice(&1u16.to_be_bytes());
-    icmp[6..8].copy_from_slice(&seq.to_be_bytes());
-    icmp[8..12].copy_from_slice(b"nazo");
-    let csum = checksum(&icmp);
-    icmp[2..4].copy_from_slice(&csum.to_be_bytes());
-    send_ipv4(dst_mac, dst_ip, IP_PROTO_ICMP, &icmp)
-}
-
-#[allow(dead_code)]
-pub fn send_udp(
-    dst_mac: [u8; 6],
-    dst_ip: [u8; 4],
-    src_port: u16,
-    dst_port: u16,
-    data: &[u8],
-) -> bool {
-    if data.len() > 1472 {
-        return false;
-    }
-    let mut udp = [0u8; 1480];
-    let len = 8 + data.len();
-    udp[0..2].copy_from_slice(&src_port.to_be_bytes());
-    udp[2..4].copy_from_slice(&dst_port.to_be_bytes());
-    udp[4..6].copy_from_slice(&(len as u16).to_be_bytes());
-    udp[8..len].copy_from_slice(data);
-    send_ipv4(dst_mac, dst_ip, IP_PROTO_UDP, &udp[..len])
 }
 
 pub fn init() {
@@ -511,18 +464,6 @@ fn handle_packet(net: &mut NetState, pkt: &[u8]) {
                 "net: rx ARP op={} from {}.{}.{}.{}",
                 op, sender_ip[0], sender_ip[1], sender_ip[2], sender_ip[3]
             );
-            if op == 2 {
-                let mut icmp = [0u8; 12];
-                icmp[0] = 8;
-                icmp[4..6].copy_from_slice(&1u16.to_be_bytes());
-                icmp[6..8].copy_from_slice(&1u16.to_be_bytes());
-                icmp[8..12].copy_from_slice(b"nazo");
-                let csum = checksum(&icmp);
-                icmp[2..4].copy_from_slice(&csum.to_be_bytes());
-                if send_ipv4_locked(net, src_mac, sender_ip, IP_PROTO_ICMP, &icmp) {
-                    println!("net: ping gateway 10.0.2.2 terkirim");
-                }
-            }
         }
         ETHERTYPE_IPV4 if payload.len() >= 20 => {
             let ihl = ((payload[0] & 0x0F) as usize) * 4;

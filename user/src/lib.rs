@@ -15,9 +15,9 @@ use core::fmt::{self, Write};
 
 pub use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
-    SYS_GETARGS, SYS_GETPID, SYS_KILL, SYS_LOG, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_POLL, SYS_READ,
-    SYS_READDIR, SYS_SEEK, SYS_SET_FG, SYS_SLEEP, SYS_SPAWN, SYS_STAT, SYS_SYNC, SYS_TIME,
-    SYS_UNLINK, SYS_WAIT, SYS_WRITE, SysResult,
+    SYS_GETARGS, SYS_GETPID, SYS_KILL, SYS_LOG, SYS_MEMINFO, SYS_MKDIR, SYS_NETINFO, SYS_OPEN,
+    SYS_PIPE, SYS_POLL, SYS_PS, SYS_READ, SYS_READDIR, SYS_SEEK, SYS_SET_FG, SYS_SHUTDOWN,
+    SYS_SLEEP, SYS_SPAWN, SYS_STAT, SYS_SYNC, SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE, SysResult,
 };
 
 fn decode(raw: u64) -> SysResult {
@@ -244,6 +244,60 @@ pub fn log_read(kind: u64, offset: u64, buffer: &mut [u8]) -> SysResult {
         buffer.as_mut_ptr() as u64,
         buffer.len() as u64,
     )
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ProcInfo {
+    pub pid: u64,
+    pub state: u64,
+    pub parent: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NetInfo {
+    pub present: bool,
+    pub ip: [u8; 4],
+    pub gateway: [u8; 4],
+    pub mac: [u8; 6],
+}
+
+pub fn ps(buffer: &mut [ProcInfo]) -> Result<usize, Errno> {
+    let raw = syscall2(SYS_PS, buffer.as_mut_ptr() as u64, buffer.len() as u64)?;
+    Ok(raw as usize)
+}
+
+pub fn meminfo() -> Result<(u64, u64, u64), Errno> {
+    let mut out = [0u64; 3];
+    syscall2(SYS_MEMINFO, out.as_mut_ptr() as u64, out.len() as u64)?;
+    Ok((out[0], out[1], out[2]))
+}
+
+pub fn netinfo() -> Result<NetInfo, Errno> {
+    let mut out = [0u64; 4];
+    syscall2(SYS_NETINFO, out.as_mut_ptr() as u64, out.len() as u64)?;
+    let ip = (out[1] as u32).to_be_bytes();
+    let gateway = (out[2] as u32).to_be_bytes();
+    let mac_value = out[3];
+    Ok(NetInfo {
+        present: out[0] != 0,
+        ip,
+        gateway,
+        mac: [
+            ((mac_value >> 40) & 0xff) as u8,
+            ((mac_value >> 32) & 0xff) as u8,
+            ((mac_value >> 24) & 0xff) as u8,
+            ((mac_value >> 16) & 0xff) as u8,
+            ((mac_value >> 8) & 0xff) as u8,
+            (mac_value & 0xff) as u8,
+        ],
+    })
+}
+
+pub fn shutdown() -> ! {
+    let _ = syscall0(SYS_SHUTDOWN);
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
 pub fn kill(pid: usize) -> SysResult {

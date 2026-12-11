@@ -2,9 +2,9 @@ use core::arch::asm;
 
 use shared::{
     Errno, FD_STDERR, FD_STDIN, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
-    SYS_GETARGS, SYS_GETPID, SYS_KILL, SYS_LOG, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_POLL, SYS_READ,
-    SYS_READDIR, SYS_SEEK, SYS_SET_FG, SYS_SLEEP, SYS_SPAWN, SYS_STAT, SYS_SYNC, SYS_TIME,
-    SYS_UNLINK, SYS_WAIT, SYS_WRITE,
+    SYS_GETARGS, SYS_GETPID, SYS_KILL, SYS_LOG, SYS_MEMINFO, SYS_MKDIR, SYS_NETINFO, SYS_OPEN,
+    SYS_PIPE, SYS_POLL, SYS_PS, SYS_READ, SYS_READDIR, SYS_SEEK, SYS_SET_FG, SYS_SHUTDOWN,
+    SYS_SLEEP, SYS_SPAWN, SYS_STAT, SYS_SYNC, SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE,
 };
 
 use crate::console;
@@ -127,8 +127,58 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
         SYS_SET_FG => sys_set_fg(frame.rdi),
         SYS_POLL => sys_poll(frame.rdi),
         SYS_READDIR => sys_readdir(frame.rdi, frame.rsi, frame.rdx, frame.cs),
+        SYS_PS => sys_ps(frame.rdi, frame.rsi, frame.cs),
+        SYS_MEMINFO => sys_meminfo(frame.rdi, frame.cs),
+        SYS_NETINFO => sys_netinfo(frame.rdi, frame.cs),
+        SYS_SHUTDOWN => crate::acpi::shutdown(),
         _ => errno(Errno::InvalidArgument),
     }
+}
+
+fn sys_ps(ptr: u64, max: u64, cs: u64) -> u64 {
+    if max == 0 || max > crate::task::MAX_TASKS as u64 {
+        return errno(Errno::InvalidArgument);
+    }
+    let words = (max as usize) * 3;
+    if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, (words * 8) as u64, true) {
+        return errno(Errno::InvalidArgument);
+    }
+    let out = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u64, words) };
+    crate::task::snapshot(out) as u64
+}
+
+fn sys_meminfo(ptr: u64, cs: u64) -> u64 {
+    if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, 24, true) {
+        return errno(Errno::InvalidArgument);
+    }
+    let (total, used, free) = crate::mem::usage_kib();
+    let out = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u64, 3) };
+    out[0] = total;
+    out[1] = used;
+    out[2] = free;
+    0
+}
+
+fn sys_netinfo(ptr: u64, cs: u64) -> u64 {
+    if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, 32, true) {
+        return errno(Errno::InvalidArgument);
+    }
+    let out = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u64, 4) };
+    match crate::net::info() {
+        Some((mac, ip, gateway)) => {
+            out[0] = 1;
+            out[1] = u32::from_be_bytes(ip) as u64;
+            out[2] = u32::from_be_bytes(gateway) as u64;
+            out[3] = ((mac[0] as u64) << 40)
+                | ((mac[1] as u64) << 32)
+                | ((mac[2] as u64) << 24)
+                | ((mac[3] as u64) << 16)
+                | ((mac[4] as u64) << 8)
+                | mac[5] as u64;
+        }
+        None => out.fill(0),
+    }
+    0
 }
 
 fn errno(err: Errno) -> u64 {

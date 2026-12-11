@@ -48,20 +48,14 @@ pub(crate) unsafe extern "C" fn _start() -> ! {
     net::init();
     fb::status("driver");
     task::init();
-    let _ = task::spawn(net::probe_task);
+    let _ = task::spawn(net::service_task);
     fb::status("scheduler");
     syscall::init();
     fb::status("syscall");
+    println!("----------------------------------------");
+    println!("nazo-os: boot complete");
     elf::init();
     fb::status("user space");
-
-    println!("----------------------------------------");
-    println!("nazo-os: boot complete, halting");
-    let poweroff = crate::fs::find("/poweroff").is_some();
-    if poweroff {
-        cpu::exit(0x10);
-    }
-    println!("nazo-os: mesin tetap hidup, layar menampilkan splash");
     cpu::idle();
 }
 

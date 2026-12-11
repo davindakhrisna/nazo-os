@@ -1,82 +1,75 @@
-//! Aplikasi `htop` - monitor proses dan memori dengan data nyata dari syscall (`#104`).
+//! Monitor proses dan memori dengan data nyata dari kernel.
 
 #![no_std]
 #![no_main]
 
-use user::{FD_STDIN, getpid, print, println, read, time};
+use user::{FD_STDIN, ProcInfo, getpid, meminfo, poll, print, println, ps, read, sleep, time};
 
 user::entry!(main);
 
-#[derive(Debug, Clone, Copy)]
-pub struct ProcEntry {
-    pub pid: u64,
-    pub state: &'static str,
-    pub mem_kb: u64,
-    pub name: &'static str,
-}
+const MAX_PROC: usize = 16;
 
-#[derive(Debug, Clone, Copy)]
-pub struct MemSummary {
-    pub used_kb: u64,
-    pub total_kb: u64,
-}
-
-pub fn render_dashboard(uptime_ticks: u64, mem: &MemSummary, procs: &[ProcEntry]) {
-    print!("\x1b[2J\x1b[H");
-    println!("=== nazo-os htop (ticks: {}) ===", uptime_ticks);
-    println!("Mem: {} KB / {} KB", mem.used_kb, mem.total_kb);
-    println!();
-    println!("{:>5}  {:<8}  {:>8}  {}", "PID", "STATE", "MEM(KB)", "NAME");
-    for p in procs {
-        println!("{:>5}  {:<8}  {:>8}  {}", p.pid, p.state, p.mem_kb, p.name);
-    }
-    println!("\nTekan 'q' untuk keluar.");
-}
-
-fn wait_for_tick_or_quit(last_tick: u64) -> bool {
-    let mut key = [0u8; 1];
-    loop {
-        if let Ok(n) = read(FD_STDIN, &mut key)
-            && n > 0
-            && (key[0] == b'q' || key[0] == b'Q' || key[0] == 0x03)
-        {
-            return true;
-        }
-        match time() {
-            Ok(now) if now.saturating_sub(last_tick) >= 100 => return false,
-            Err(_) => return false,
-            _ => {}
-        }
-        core::hint::spin_loop();
+fn state_name(state: u64) -> &'static str {
+    match state {
+        1 => "RUNNING",
+        2 => "READY",
+        3 => "BLOCKED",
+        4 => "ZOMBIE",
+        _ => "UNKNOWN",
     }
 }
 
 fn main() -> u64 {
-    let self_pid = getpid().unwrap_or(0);
+    let mut procs = [ProcInfo {
+        pid: 0,
+        state: 0,
+        parent: 0,
+    }; MAX_PROC];
     loop {
-        let ticks = time().unwrap_or(0);
-        let mem = MemSummary {
-            used_kb: 0,
-            total_kb: 0,
-        };
-        let procs = [
-            ProcEntry {
-                pid: 1,
-                state: "SLEEP",
-                mem_kb: 0,
-                name: "init",
-            },
-            ProcEntry {
-                pid: self_pid,
-                state: "RUN",
-                mem_kb: 0,
-                name: "htop",
-            },
-        ];
-        render_dashboard(ticks, &mem, &procs);
-        if wait_for_tick_or_quit(ticks) {
+        print!("\x1b[2J\x1b[H");
+        println!("=== nazo-os htop ===");
+        println!("Uptime : {} ms", time().unwrap_or(0));
+        match meminfo() {
+            Ok((total, used, free)) => {
+                println!(
+                    "Memori : {} KiB dipakai / {} KiB ({} KiB bebas)",
+                    used, total, free
+                );
+            }
+            Err(err) => println!("Memori : gagal ({:?})", err),
+        }
+        println!();
+        println!("{:>4}  {:<8}  {:>5}", "PID", "STATE", "PPID");
+        match ps(&mut procs) {
+            Ok(count) => {
+                for proc in &procs[..count] {
+                    println!(
+                        "{:>4}  {:<8}  {:>5}",
+                        proc.pid,
+                        state_name(proc.state),
+                        proc.parent
+                    );
+                }
+            }
+            Err(err) => println!("Gagal membaca daftar proses: {:?}", err),
+        }
+        println!();
+        println!("PID ini: {}  (q keluar)", getpid().unwrap_or(0));
+
+        let mut quit = false;
+        while poll(FD_STDIN).unwrap_or(0) == 1 {
+            let mut byte = [0u8; 1];
+            if read(FD_STDIN, &mut byte).unwrap_or(0) == 0 {
+                break;
+            }
+            if matches!(byte[0], b'q' | b'Q' | 0x03) {
+                quit = true;
+            }
+        }
+        if quit {
             break;
         }
+        let _ = sleep(300);
     }
     0
 }

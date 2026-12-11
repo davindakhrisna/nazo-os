@@ -140,6 +140,23 @@ fn pci_scan_storage() {
 
 pub struct AtaPio;
 
+unsafe fn wait_idle() -> Result<(), DiskError> {
+    for _ in 0..1_000_000 {
+        let status = unsafe { inb(ATA_STATUS_CMD) };
+        if status == 0xFF || status == 0x00 {
+            return Err(DiskError::NoDrive);
+        }
+        if (status & ATA_SR_ERR) != 0 {
+            return Err(DiskError::IoError);
+        }
+        if (status & ATA_SR_BSY) == 0 {
+            return Ok(());
+        }
+        core::hint::spin_loop();
+    }
+    Err(DiskError::Timeout)
+}
+
 impl BlockDevice for AtaPio {
     fn sector_size(&self) -> usize {
         512
@@ -166,11 +183,9 @@ impl BlockDevice for AtaPio {
         }
         let _guard = DISK_LOCK.lock();
         unsafe {
-            let status = inb(ATA_STATUS_CMD);
-            if status == 0xFF || status == 0x00 {
-                return Err(DiskError::NoDrive);
-            }
+            wait_idle()?;
             outb(ATA_DRIVE_SELECT, DRIVE_SEL.load(Ordering::Relaxed));
+            wait_idle()?;
             outb(ATA_SECTOR_COUNT, ((count >> 8) & 0xFF) as u8);
             outb(ATA_LBA_LOW, ((lba >> 24) & 0xFF) as u8);
             outb(ATA_LBA_MID, ((lba >> 32) & 0xFF) as u8);
@@ -218,12 +233,10 @@ impl BlockDevice for AtaPio {
         }
         let _guard = DISK_LOCK.lock();
         unsafe {
-            let status = inb(ATA_STATUS_CMD);
-            if status == 0xFF || status == 0x00 {
-                return Err(DiskError::NoDrive);
-            }
+            wait_idle()?;
             IRQ14_FIRED.store(false, Ordering::Release);
             outb(ATA_DRIVE_SELECT, DRIVE_SEL.load(Ordering::Relaxed));
+            wait_idle()?;
             outb(ATA_SECTOR_COUNT, ((count >> 8) & 0xFF) as u8);
             outb(ATA_LBA_LOW, ((lba >> 24) & 0xFF) as u8);
             outb(ATA_LBA_MID, ((lba >> 32) & 0xFF) as u8);
@@ -264,11 +277,9 @@ impl BlockDevice for AtaPio {
     fn flush(&self) -> Result<(), DiskError> {
         let _guard = DISK_LOCK.lock();
         unsafe {
-            let status = inb(ATA_STATUS_CMD);
-            if status == 0xFF || status == 0x00 {
-                return Err(DiskError::NoDrive);
-            }
+            wait_idle()?;
             outb(ATA_DRIVE_SELECT, DRIVE_SEL.load(Ordering::Relaxed));
+            wait_idle()?;
             outb(ATA_STATUS_CMD, ATA_CMD_CACHE_FLUSH_EXT);
             for _ in 0..100_000 {
                 let st = inb(ATA_STATUS_CMD);
@@ -432,45 +443,6 @@ pub fn flush() -> Result<(), DiskError> {
     AtaPio.flush()
 }
 
-fn self_test_read_write_back() {
-    let mut orig = [0u8; 512];
-    if let Err(e) = read_sector(1, &mut orig) {
-        println!("disk: self-test skipped ({:?})", e);
-        return;
-    }
-
-    let mut pattern = [0u8; 512];
-    for (i, b) in pattern.iter_mut().enumerate() {
-        *b = ((i ^ 0xA5) & 0xFF) as u8;
-    }
-
-    if let Err(e) = write_sector(1, &pattern) {
-        println!("disk: self-test write gagal ({:?})", e);
-        return;
-    }
-    if let Err(e) = flush() {
-        println!("disk: self-test flush gagal ({:?})", e);
-        return;
-    }
-
-    let mut readback = [0u8; 512];
-    if let Err(e) = read_sector(1, &mut readback) {
-        println!("disk: self-test readback gagal ({:?})", e);
-        return;
-    }
-
-    let ok = readback == pattern;
-    // Kembalikan isi asli LBA 1 agar tidak merusak disk
-    let _ = write_sector(1, &orig);
-    let _ = flush();
-
-    if ok {
-        println!("disk: self-test write/flush/readback LBA 1 ok");
-    } else {
-        println!("disk: self-test readback mismatch!");
-    }
-}
-
 pub fn init() {
     pci_scan_storage();
 
@@ -498,7 +470,6 @@ pub fn init() {
                     sig0, sig1
                 );
             }
-            self_test_read_write_back();
         }
         Err(err) => {
             println!("disk: {:?}", err);
