@@ -1,3 +1,4 @@
+mod logo;
 mod render;
 mod terminal;
 
@@ -84,6 +85,7 @@ pub fn init() {
         screen.clear_screen();
         let title = "nazo-os";
         screen.y = screen.cell_h() * (screen.rows / 3);
+        logo::draw_centered(screen, screen.y);
         let title_width = title.len() as u64 * screen.cell_w();
         screen.x = screen.snap_x(info.width.saturating_sub(title_width) / 2);
         for byte in title.bytes() {
