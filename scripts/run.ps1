@@ -142,58 +142,91 @@ function Invoke-Smoke {
     if (-not $ovmf) { throw "OVMF firmware not found; set OVMF_CODE" }
 
     $log = if ($env:SMOKE_LOG) { $env:SMOKE_LOG } else { Join-Path $Root "smoke.log" }
-    $limit = if ($env:SMOKE_TIMEOUT) { [int]$env:SMOKE_TIMEOUT } else { 40 }
-    Write-Host "==> boot smoke test (timeout ${limit}s, log: $log)"
+    $log2 = "$log.boot2"
+    $limit = if ($env:SMOKE_TIMEOUT) { [int]$env:SMOKE_TIMEOUT } else { 60 }
+    $disk = Join-Path $Root "disk.img"
+    Remove-Item -Force -ErrorAction SilentlyContinue $disk
+    $stream = [System.IO.File]::Create($disk)
+    $stream.SetLength(8MB)
+    $stream.Close()
+
+    $selftest = Join-Path $Root "target/x86_64-unknown-none/release/selftest"
+    Copy-Item -Path $selftest -Destination (Join-Path $Root "esp/boot/nazo/init") -Force
 
     $qemuArgs = @(
         "-m", "512M",
         "-no-reboot",
         "-display", "none",
-        "-serial", "file:`"$log`"",
         "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
+        "-netdev", "user,id=n0",
+        "-device", "e1000,netdev=n0",
         "-drive", "`"if=pflash,format=raw,readonly=on,file=$ovmf`"",
-        "-drive", "`"format=raw,file=fat:rw:esp`""
-    )
-
-    $proc = Start-Process -FilePath "qemu-system-x86_64" -ArgumentList $qemuArgs -PassThru -NoNewWindow
-    if (-not $proc.WaitForExit($limit * 1000)) {
-        $proc.Kill()
-        throw "timeout ${limit}s: kernel tidak selesai boot"
-    }
-
-    $text = if (Test-Path $log) { Get-Content -Path $log -Raw } else { "" }
-    if ($null -eq $text) { $text = "" }
-    $expected = @(
-        "nazo-os kernel v",
-        "boot: Limine base revision: ok",
-        "boot: requests honored: entry true, stack true",
-        "boot: module: /boot/nazo/init",
-        "boot: module: /boot/nazo/sh",
-        "nazo-os: boot complete, halting"
+        "-drive", "`"format=raw,file=fat:rw:esp`"",
+        "-drive", "`"format=raw,file=$disk,index=1`""
     )
 
     $failed = $false
-    if ($proc.ExitCode -ne 33) {
-        Write-Host "error: QEMU keluar dengan status $($proc.ExitCode), seharusnya 33 dari isa-debug-exit"
-        $failed = $true
-    }
-    foreach ($line in $expected) {
-        if (-not $text.Contains($line)) {
-            Write-Host "error: serial log tidak memuat: $line"
+    foreach ($boot in @(1, 2)) {
+        $target = if ($boot -eq 1) { $log } else { $log2 }
+        Remove-Item -Force -ErrorAction SilentlyContinue $target
+        $botArgs = $qemuArgs + @("-serial", "`"file:$target`"")
+        $proc = Start-Process -FilePath "qemu-system-x86_64" -ArgumentList $botArgs -PassThru -NoNewWindow
+        if (-not $proc.WaitForExit($limit * 1000)) {
+            $proc.Kill()
+            Write-Host "error: timeout ${limit}s pada boot $boot"
+            $failed = $true
+            continue
+        }
+        $text = if (Test-Path $target) { Get-Content -Path $target -Raw } else { "" }
+        if ($null -eq $text) { $text = "" }
+        $expected = if ($boot -eq 1) {
+            @(
+                "nazo-os kernel v",
+                "gdt: loaded",
+                "boot: Limine base revision: ok",
+                "boot: requests honored: entry true, stack true",
+                "boot: module: /boot/nazo/init",
+                "boot: module: /boot/nazo/sh",
+                "selftest: boot 1 PASS",
+                "selftest: ok file-io",
+                "selftest: ok pipe",
+                "selftest: ok heap",
+                "selftest: ok sysinfo",
+                "selftest: ok clean-root",
+                "selftest: ok net",
+                "selftest: ok persist",
+                "nazo-os: boot complete"
+            )
+        } else {
+            @(
+                "fs: mount ok",
+                "selftest: boot 2 PASS",
+                "selftest: ok persist",
+                "nazo-os: boot complete"
+            )
+        }
+        if ($proc.ExitCode -ne 33) {
+            Write-Host "error: QEMU boot $boot keluar dengan status $($proc.ExitCode), seharusnya 33"
             $failed = $true
         }
-    }
-    if ($text -match "(?i)panic|triple fault|page fault") {
-        Write-Host "error: kernel melaporkan fault di serial"
-        $failed = $true
+        foreach ($line in $expected) {
+            if (-not $text.Contains($line)) {
+                Write-Host "error: serial boot $boot tidak memuat: $line"
+                $failed = $true
+            }
+        }
+        if ($text -match "(?i)panic|triple fault|page fault") {
+            Write-Host "error: boot $boot melaporkan fault di serial"
+            $failed = $true
+        }
+        if ($failed) {
+            Write-Host "--- serial log boot $boot ---"
+            Write-Host $text
+        }
     }
 
-    if ($failed) {
-        Write-Host "--- serial log ---"
-        Write-Host $text
-        exit 1
-    }
-    Write-Host "==> boot ok, serial log bersih"
+    if ($failed) { exit 1 }
+    Write-Host "==> boot ok, selftest dan persistensi lintas reboot terverifikasi"
 }
 
 $Command = if ($args.Count -gt 0) { $args[0] } else { "run" }
