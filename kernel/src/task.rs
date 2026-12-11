@@ -49,9 +49,19 @@ impl Context {
 #[derive(Clone, Copy)]
 pub enum FdKind {
     Empty,
-    File { data: &'static [u8], offset: usize },
-    Pipe { pipe: usize, read: bool },
-    Node { node: usize, offset: usize },
+    File {
+        data: &'static [u8],
+        offset: usize,
+    },
+    Pipe {
+        pipe: usize,
+        read: bool,
+    },
+    Node {
+        node: usize,
+        offset: usize,
+        generation: u32,
+    },
 }
 
 impl FdKind {
@@ -683,13 +693,21 @@ pub fn fd_read(fd: u64, buf: &mut [u8]) -> Result<usize, Errno> {
                 Ok(take)
             }
             FdKind::Pipe { pipe, read: true } => Ok(crate::pipe::read(pipe, buf)),
-            FdKind::Node { node, offset } => {
+            FdKind::Node {
+                node,
+                offset,
+                generation,
+            } => {
+                if crate::fs::node_generation(node) != Some(generation) {
+                    return Err(Errno::BadFileDescriptor);
+                }
                 let Some(read) = crate::fs::read_node(node, offset, buf) else {
                     return Err(Errno::BadFileDescriptor);
                 };
                 entry.kind = FdKind::Node {
                     node,
                     offset: offset + read,
+                    generation,
                 };
                 Ok(read)
             }
@@ -723,7 +741,13 @@ pub fn fd_alloc(kind: FdKind) -> Option<u64> {
 }
 
 pub fn fd_open_node(node: usize) -> Result<u64, Errno> {
-    fd_alloc(FdKind::Node { node, offset: 0 }).ok_or(Errno::OutOfMemory)
+    let generation = crate::fs::node_generation(node).ok_or(Errno::BadFileDescriptor)?;
+    fd_alloc(FdKind::Node {
+        node,
+        offset: 0,
+        generation,
+    })
+    .ok_or(Errno::OutOfMemory)
 }
 
 pub fn fd_dup(fd: u64) -> Result<u64, Errno> {
@@ -773,13 +797,19 @@ pub fn fd_seek(fd: u64, offset: u64) -> Result<u64, Errno> {
                 };
                 Ok(offset)
             }
-            FdKind::Node { node, .. } => {
+            FdKind::Node {
+                node, generation, ..
+            } => {
+                if crate::fs::node_generation(node) != Some(generation) {
+                    return Err(Errno::BadFileDescriptor);
+                }
                 if offset > crate::fs::node_len(node) as u64 {
                     return Err(Errno::InvalidArgument);
                 }
                 entry.kind = FdKind::Node {
                     node,
                     offset: offset as usize,
+                    generation,
                 };
                 Ok(offset)
             }
@@ -801,13 +831,21 @@ pub fn fd_write(fd: u64, data: &[u8]) -> Result<usize, Errno> {
         }
         match entry.kind {
             FdKind::Pipe { pipe, read: false } => Ok(crate::pipe::write(pipe, data)),
-            FdKind::Node { node, offset } => {
+            FdKind::Node {
+                node,
+                offset,
+                generation,
+            } => {
+                if crate::fs::node_generation(node) != Some(generation) {
+                    return Err(Errno::BadFileDescriptor);
+                }
                 let Some(written) = crate::fs::write_node(node, offset, data) else {
                     return Err(Errno::BadFileDescriptor);
                 };
                 entry.kind = FdKind::Node {
                     node,
                     offset: offset + written,
+                    generation,
                 };
                 Ok(written)
             }

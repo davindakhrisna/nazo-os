@@ -255,6 +255,12 @@ smoke() {
 		"selftest: ok clean-root" \
 		"selftest: ok net" \
 		"selftest: ok persist" \
+		"selftest: ok readdir" \
+		"selftest: ok truncate" \
+		"selftest: ok write-all" \
+		"selftest: ok file-limit" \
+		"selftest: ok unlink-fd" \
+		"selftest: ok direction-flag" \
 		"nazo-os: boot complete" || status=1
 
 	echo "==> boot 2 smoke test (timeout ${limit}s, log: $log2)"

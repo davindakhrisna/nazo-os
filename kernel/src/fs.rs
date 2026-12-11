@@ -27,6 +27,7 @@ struct Node {
     name: [u8; NAME_MAX],
     len: usize,
     data: [u8; DATA_MAX],
+    generation: u32,
 }
 
 impl Node {
@@ -39,6 +40,7 @@ impl Node {
             name: [0; NAME_MAX],
             len: 0,
             data: [0; DATA_MAX],
+            generation: 0,
         }
     }
 }
@@ -192,7 +194,8 @@ pub fn sync() -> Result<(), shared::Errno> {
         }
     }
     if let Err(err) = crate::disk::flush() {
-        println!("fs: sync flush dilewati ({:?})", err);
+        println!("fs: sync flush gagal ({:?})", err);
+        return Err(shared::Errno::NotSupported);
     }
     println!("fs: sync node ke disk ok");
     Ok(())
@@ -267,6 +270,7 @@ pub fn create(path: &str, dir: bool) -> Result<usize, shared::Errno> {
         return Err(shared::Errno::OutOfMemory);
     };
     let entry = node(slot).ok_or(shared::Errno::OutOfMemory)?;
+    entry.generation = entry.generation.wrapping_add(1);
     entry.used = true;
     entry.dir = dir;
     entry.parent = parent;
@@ -292,7 +296,10 @@ pub fn unlink(path: &str) -> Result<(), shared::Errno> {
             }
         }
     }
-    *node(id).ok_or(shared::Errno::NotFound)? = Node::empty();
+    let entry = node(id).ok_or(shared::Errno::NotFound)?;
+    let generation = entry.generation.wrapping_add(1);
+    *entry = Node::empty();
+    entry.generation = generation;
     Ok(())
 }
 
@@ -321,6 +328,23 @@ pub fn is_file(id: usize) -> bool {
     node(id).map(|entry| !entry.dir).unwrap_or(false)
 }
 
+pub fn truncate(id: usize) -> bool {
+    let _guard = FS_LOCK.lock();
+    let Some(entry) = node(id) else {
+        return false;
+    };
+    if entry.dir {
+        return false;
+    }
+    entry.len = 0;
+    true
+}
+
+pub fn node_generation(id: usize) -> Option<u32> {
+    let _guard = FS_LOCK.lock();
+    node(id).map(|entry| entry.generation)
+}
+
 pub fn node_len(id: usize) -> usize {
     let _guard = FS_LOCK.lock();
     node(id).map(|entry| entry.len).unwrap_or(0)
@@ -342,6 +366,15 @@ pub fn write_node(id: usize, offset: usize, data: &[u8]) -> Option<usize> {
     let entry = node(id)?;
     if entry.dir || offset > DATA_MAX {
         return None;
+    }
+    if data.is_empty() {
+        return Some(0);
+    }
+    if offset == DATA_MAX {
+        return None;
+    }
+    if offset > entry.len {
+        entry.data[entry.len..offset].fill(0);
     }
     let end = offset.saturating_add(data.len()).min(DATA_MAX);
     entry.data[offset..end].copy_from_slice(&data[..end - offset]);

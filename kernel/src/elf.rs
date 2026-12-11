@@ -129,6 +129,9 @@ pub fn load(data: &[u8], space: &mut AddressSpace) -> Result<LoadedImage, &'stat
         if phdr.p_type != PT_LOAD || phdr.p_memsz == 0 {
             continue;
         }
+        if phdr.p_filesz > phdr.p_memsz {
+            return Err("ukuran file segmen melebihi memori");
+        }
         let file_end_offset = phdr
             .p_offset
             .checked_add(phdr.p_filesz)
@@ -166,7 +169,10 @@ pub fn load(data: &[u8], space: &mut AddressSpace) -> Result<LoadedImage, &'stat
                 Some(phys) => phys & !(PAGE_SIZE - 1),
                 None => {
                     let frame = mem::alloc_zeroed_frame().ok_or("kehabisan frame fisik")?;
-                    space.map_page(virt, frame, page_flags)?;
+                    if let Err(err) = space.map_page(virt, frame, page_flags) {
+                        mem::free_frame(frame);
+                        return Err(err);
+                    }
                     pages += 1;
                     frame
                 }
@@ -206,15 +212,18 @@ pub fn load(data: &[u8], space: &mut AddressSpace) -> Result<LoadedImage, &'stat
     for i in 0..USER_STACK_PAGES {
         let virt = USER_STACK_TOP - (i + 1) * PAGE_SIZE;
         let frame = mem::alloc_zeroed_frame().ok_or("kehabisan frame fisik untuk stack")?;
-        space.map_page(virt, frame, FLAGS_DATA)?;
+        if let Err(err) = space.map_page(virt, frame, FLAGS_DATA) {
+            mem::free_frame(frame);
+            return Err(err);
+        }
         pages += 1;
     }
 
     let entry = base
         .checked_add(ehdr.e_entry)
         .ok_or("alamat entry overflow")?;
-    if entry >= USER_LIMIT {
-        return Err("entry melewati batas user-space");
+    if entry >= USER_LIMIT || space.translate(entry).is_none() {
+        return Err("entry tidak termap di user-space");
     }
 
     Ok(LoadedImage {

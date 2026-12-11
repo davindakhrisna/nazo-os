@@ -52,6 +52,7 @@ pub enum Errno {
     OutOfMemory = -4,
     BadFileDescriptor = -5,
     PermissionDenied = -6,
+    NoSpace = -7,
 }
 
 pub type SysResult = Result<u64, Errno>;
@@ -109,6 +110,7 @@ mod tests {
             Errno::OutOfMemory,
             Errno::BadFileDescriptor,
             Errno::PermissionDenied,
+            Errno::NoSpace,
         ];
         for error in errors {
             assert!((error as i64) < 0);

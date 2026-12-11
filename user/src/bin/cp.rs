@@ -29,11 +29,11 @@ fn main() -> u64 {
     }
     let _ = user::close(fd);
 
-    let Ok(out) = user::open(dst, 1) else {
+    let Ok(out) = user::open(dst, user::O_CREATE | user::O_TRUNC) else {
         eprint!("cp: tidak bisa membuat {}\n", dst);
         return 1;
     };
-    if let Err(err) = user::write(out, &data[..used]) {
+    if let Err(err) = user::write_all(out, &data[..used]) {
         eprint!("cp: gagal menulis {}: {:?}\n", dst, err);
         let _ = user::close(out);
         return 1;

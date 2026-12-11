@@ -299,7 +299,7 @@ pub fn init() {
 
     unsafe {
         let cmd = pci_read_u32(bus, dev, 0, 0x04);
-        pci_write_u32(bus, dev, 0, 0x04, cmd | 0x06);
+        pci_write_u32(bus, dev, 0, 0x04, cmd | 0x07);
     }
 
     let mmio_virt = MMIO_BASE;
@@ -459,35 +459,64 @@ fn handle_packet(net: &mut NetState, pkt: &[u8]) {
     match ethertype {
         ETHERTYPE_ARP if payload.len() >= 28 => {
             let op = u16::from_be_bytes([payload[6], payload[7]]);
+            let sender_mac = [
+                payload[8],
+                payload[9],
+                payload[10],
+                payload[11],
+                payload[12],
+                payload[13],
+            ];
             let sender_ip = [payload[14], payload[15], payload[16], payload[17]];
+            let target_ip = [payload[24], payload[25], payload[26], payload[27]];
             println!(
                 "net: rx ARP op={} from {}.{}.{}.{}",
                 op, sender_ip[0], sender_ip[1], sender_ip[2], sender_ip[3]
             );
+            if op == 1 && target_ip == OUR_IP {
+                let mut arp = [0u8; 28];
+                arp[0..2].copy_from_slice(&1u16.to_be_bytes());
+                arp[2..4].copy_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
+                arp[4] = 6;
+                arp[5] = 4;
+                arp[6..8].copy_from_slice(&2u16.to_be_bytes());
+                arp[8..14].copy_from_slice(&net.mac);
+                arp[14..18].copy_from_slice(&OUR_IP);
+                arp[18..24].copy_from_slice(&sender_mac);
+                arp[24..28].copy_from_slice(&sender_ip);
+                send_ethernet_locked(net, sender_mac, ETHERTYPE_ARP, &arp);
+            }
         }
         ETHERTYPE_IPV4 if payload.len() >= 20 => {
             let ihl = ((payload[0] & 0x0F) as usize) * 4;
             if ihl < 20 || payload.len() < ihl {
                 return;
             }
+            let total_len = u16::from_be_bytes([payload[2], payload[3]]) as usize;
+            if total_len < ihl || total_len > payload.len() {
+                return;
+            }
             let proto = payload[9];
             let src_ip = [payload[12], payload[13], payload[14], payload[15]];
             let dst_ip = [payload[16], payload[17], payload[18], payload[19]];
-            let l4 = &payload[ihl..];
+            let l4 = &payload[ihl..total_len];
 
             if proto == IP_PROTO_UDP && l4.len() >= 8 && dst_ip == OUR_IP {
                 let sport = u16::from_be_bytes([l4[0], l4[1]]);
                 let dport = u16::from_be_bytes([l4[2], l4[3]]);
-                if dport == 7 {
-                    let payload = &l4[8..];
-                    let mut udp = [0u8; 512];
-                    let len = payload.len().min(udp.len() - 8);
-                    udp[0..2].copy_from_slice(&7u16.to_be_bytes());
-                    udp[2..4].copy_from_slice(&sport.to_be_bytes());
-                    udp[4..6].copy_from_slice(&((len + 8) as u16).to_be_bytes());
-                    udp[8..8 + len].copy_from_slice(&payload[..len]);
-                    send_ipv4_locked(net, src_mac, src_ip, IP_PROTO_UDP, &udp[..8 + len]);
-                    println!("net: UDP echo balas {} byte", len);
+                let udp_len = u16::from_be_bytes([l4[4], l4[5]]) as usize;
+                if dport == 7 && udp_len >= 8 && udp_len <= l4.len() {
+                    let payload = &l4[8..udp_len];
+                    if payload.len() <= 1472 {
+                        let mut udp = [0u8; 1480];
+                        let len = payload.len();
+                        udp[0..2].copy_from_slice(&7u16.to_be_bytes());
+                        udp[2..4].copy_from_slice(&sport.to_be_bytes());
+                        udp[4..6].copy_from_slice(&((len + 8) as u16).to_be_bytes());
+                        udp[8..8 + len].copy_from_slice(payload);
+                        send_ipv4_locked(net, src_mac, src_ip, IP_PROTO_UDP, &udp[..8 + len]);
+                        println!("net: UDP echo balas {} byte", len);
+                    }
                 }
             }
 
@@ -500,7 +529,7 @@ fn handle_packet(net: &mut NetState, pkt: &[u8]) {
                         src_ip[0], src_ip[1], src_ip[2], src_ip[3], seq
                     );
                 } else if icmp_type == 8 && dst_ip == OUR_IP {
-                    let mut reply = [0u8; 64];
+                    let mut reply = [0u8; 1472];
                     let rlen = l4.len().min(reply.len());
                     reply[..rlen].copy_from_slice(&l4[..rlen]);
                     reply[0] = 0; // Echo Reply

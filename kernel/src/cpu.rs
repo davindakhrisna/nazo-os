@@ -280,6 +280,7 @@ unsafe extern "C" fn isr_spurious() {
 #[unsafe(naked)]
 unsafe extern "C" fn isr_apic_timer() {
     naked_asm!(
+        "cld",
         "push rax",
         "push rcx",
         "push rdx",
@@ -316,6 +317,7 @@ extern "C" fn apic_timer_handler() {
 #[unsafe(naked)]
 unsafe extern "C" fn isr_irq11() {
     naked_asm!(
+        "cld",
         "push rax",
         "push rcx",
         "push rdx",
@@ -354,6 +356,7 @@ extern "C" fn irq11_handler() {
 #[unsafe(naked)]
 unsafe extern "C" fn isr_irq14() {
     naked_asm!(
+        "cld",
         "push rax",
         "push rcx",
         "push rdx",
@@ -393,6 +396,7 @@ extern "C" fn irq14_handler() {
 #[unsafe(naked)]
 unsafe extern "C" fn isr_irq0() {
     naked_asm!(
+        "cld",
         "push rax",
         "push rcx",
         "push rdx",
@@ -435,6 +439,7 @@ extern "C" fn irq0_handler() {
 #[unsafe(naked)]
 unsafe extern "C" fn isr_irq1() {
     naked_asm!(
+        "cld",
         "push rax",
         "push rcx",
         "push rdx",
@@ -523,6 +528,7 @@ pub fn sleep_ms(ms: u64) {
 #[unsafe(naked)]
 unsafe extern "C" fn exception_common() {
     naked_asm!(
+        "cld",
         "push rax",
         "push rbx",
         "push rcx",
