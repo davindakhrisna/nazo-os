@@ -58,6 +58,13 @@ fn main() -> u64 {
         if line == "exit" || line == "q" {
             break;
         }
+        if line == "help" || line == "?" || line == "h" {
+            println!("nazo-os calc - kalkulator integer");
+            println!("Operator: + - * /, tanda kurung, dan tanda negatif");
+            println!("Contoh: (1+2)*3 / 4");
+            println!("Perintah: help, exit, q");
+            continue;
+        }
         match calc::eval(line) {
             Ok(val) => println!("= {}", val),
             Err(err) => eprint!("calc error: {:?}\n", err),
