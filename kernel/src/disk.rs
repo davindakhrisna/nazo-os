@@ -23,6 +23,16 @@ const ATA_SR_BSY: u8 = 0x80;
 const ATA_SR_DRQ: u8 = 0x08;
 const ATA_SR_ERR: u8 = 0x01;
 
+/// Batas waktu operasi ATA. Diukur dengan PM timer ACPI kalau tersedia;
+/// sebelum ACPI siap (probe disk saat boot) dipakai batas putaran lama.
+const WAIT_BSY_US: u64 = 500_000;
+const WAIT_DRQ_US: u64 = 2_000_000;
+const WAIT_FLUSH_US: u64 = 4_000_000;
+const WAIT_BSY_SPINS: u32 = 1_000_000;
+const WAIT_DRQ_SPINS: u32 = 100_000;
+const WAIT_FLUSH_SPINS: u32 = 100_000;
+const WAIT_HARD_SPINS: u32 = 100_000_000;
+
 static IRQ14_FIRED: AtomicBool = AtomicBool::new(false);
 static DISK_LOCK: SpinLock<()> = SpinLock::new(());
 static DRIVE_SEL: AtomicU8 = AtomicU8::new(0x40);
@@ -140,8 +150,24 @@ fn pci_scan_storage() {
 
 pub struct AtaPio;
 
+fn wait_expired(start: Option<u32>, limit_us: u64, spins: u32, spin_limit: u32) -> bool {
+    if spins >= WAIT_HARD_SPINS {
+        return true;
+    }
+    match (start, crate::acpi::timer_read()) {
+        (Some(start), Some(now)) => crate::acpi::elapsed_us(start, now) >= limit_us,
+        _ => spins >= spin_limit,
+    }
+}
+
 unsafe fn wait_idle() -> Result<(), DiskError> {
-    for _ in 0..1_000_000 {
+    let start = crate::acpi::timer_read();
+    let mut spins: u32 = 0;
+    loop {
+        spins = spins.saturating_add(1);
+        if wait_expired(start, WAIT_BSY_US, spins, WAIT_BSY_SPINS) {
+            return Err(DiskError::Timeout);
+        }
         let status = unsafe { inb(ATA_STATUS_CMD) };
         if status == 0xFF || status == 0x00 {
             return Err(DiskError::NoDrive);
@@ -154,7 +180,6 @@ unsafe fn wait_idle() -> Result<(), DiskError> {
         }
         core::hint::spin_loop();
     }
-    Err(DiskError::Timeout)
 }
 
 impl BlockDevice for AtaPio {
@@ -199,8 +224,14 @@ impl BlockDevice for AtaPio {
             outb(ATA_STATUS_CMD, ATA_CMD_READ_SECTORS_EXT);
 
             for s in 0..count as usize {
+                let start = crate::acpi::timer_read();
+                let mut spins: u32 = 0;
                 let mut ready = false;
-                for _ in 0..100_000 {
+                loop {
+                    spins = spins.saturating_add(1);
+                    if wait_expired(start, WAIT_DRQ_US, spins, WAIT_DRQ_SPINS) {
+                        break;
+                    }
                     let st = inb(ATA_STATUS_CMD);
                     if (st & ATA_SR_ERR) != 0 {
                         return Err(DiskError::IoError);
@@ -250,8 +281,14 @@ impl BlockDevice for AtaPio {
             outb(ATA_STATUS_CMD, ATA_CMD_WRITE_SECTORS_EXT);
 
             for s in 0..count as usize {
+                let start = crate::acpi::timer_read();
+                let mut spins: u32 = 0;
                 let mut ready = false;
-                for _ in 0..100_000 {
+                loop {
+                    spins = spins.saturating_add(1);
+                    if wait_expired(start, WAIT_DRQ_US, spins, WAIT_DRQ_SPINS) {
+                        break;
+                    }
                     let st = inb(ATA_STATUS_CMD);
                     if (st & ATA_SR_ERR) != 0 {
                         return Err(DiskError::IoError);
@@ -281,7 +318,13 @@ impl BlockDevice for AtaPio {
             outb(ATA_DRIVE_SELECT, DRIVE_SEL.load(Ordering::Relaxed));
             wait_idle()?;
             outb(ATA_STATUS_CMD, ATA_CMD_CACHE_FLUSH_EXT);
-            for _ in 0..100_000 {
+            let start = crate::acpi::timer_read();
+            let mut spins: u32 = 0;
+            loop {
+                spins = spins.saturating_add(1);
+                if wait_expired(start, WAIT_FLUSH_US, spins, WAIT_FLUSH_SPINS) {
+                    return Err(DiskError::Timeout);
+                }
                 let st = inb(ATA_STATUS_CMD);
                 if (st & ATA_SR_ERR) != 0 {
                     return Err(DiskError::IoError);
@@ -290,7 +333,6 @@ impl BlockDevice for AtaPio {
                     return Ok(());
                 }
             }
-            Err(DiskError::Timeout)
         }
     }
 }

@@ -66,6 +66,10 @@ pub fn parse_key(bytes: &[u8]) -> Option<(Key, usize)> {
         b'\r' | b'\n' => Some((Key::Enter, 1)),
         0x08 | 0x7f => Some((Key::Backspace, 1)),
         b'\t' => Some((Key::Tab, 1)),
+        crate::KEY_UP => Some((Key::Up, 1)),
+        crate::KEY_DOWN => Some((Key::Down, 1)),
+        crate::KEY_LEFT => Some((Key::Left, 1)),
+        crate::KEY_RIGHT => Some((Key::Right, 1)),
         0x1b => {
             if bytes.len() >= 3 && bytes[1] == b'[' {
                 let key = match bytes[2] {
@@ -95,6 +99,14 @@ mod tests {
         assert_eq!(parse_key(b"\n"), Some((Key::Enter, 1)));
         assert_eq!(parse_key(b"\x03"), Some((Key::CtrlC, 1)));
         assert_eq!(parse_key(b"\x7f"), Some((Key::Backspace, 1)));
+    }
+
+    #[test]
+    fn parse_kernel_keys() {
+        assert_eq!(parse_key(&[crate::KEY_UP]), Some((Key::Up, 1)));
+        assert_eq!(parse_key(&[crate::KEY_DOWN]), Some((Key::Down, 1)));
+        assert_eq!(parse_key(&[crate::KEY_LEFT]), Some((Key::Left, 1)));
+        assert_eq!(parse_key(&[crate::KEY_RIGHT]), Some((Key::Right, 1)));
     }
 
     #[test]

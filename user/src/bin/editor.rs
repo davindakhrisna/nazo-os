@@ -234,6 +234,9 @@ fn main() -> u64 {
                         eprint!(
                             "panah/Home/End gerak, Delete hapus kanan, ESC s simpan, ESC q keluar\n"
                         );
+                        eprint!("tekan tombol apa saja untuk kembali ke editor\n");
+                        let mut wait = [0u8; 1];
+                        let _ = user::read(user::FD_STDIN, &mut wait);
                     }
                     _ => {}
                 }

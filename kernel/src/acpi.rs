@@ -1,8 +1,13 @@
 use core::arch::asm;
 use core::ptr::{read_unaligned, write_volatile};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::{boot, cpu, mem, println};
+
+const PM_TMR_HZ: u64 = 3_579_545;
+const PM_TMR_MASK: u32 = 0x00FF_FFFF;
+
+static PM_TMR_PORT: AtomicU32 = AtomicU32::new(0);
 
 const SLP_EN: u16 = 1 << 13;
 const SCI_EN: u16 = 1;
@@ -258,6 +263,22 @@ fn parse_s5_from_dsdt(dsdt_phys: u64) -> Option<(u16, u16)> {
     None
 }
 
+/// Baca penghitung PM timer ACPI (24-bit, 3.579545 MHz). None kalau FADT
+/// belum siap atau tidak punya blok timer.
+pub fn timer_read() -> Option<u32> {
+    let port = PM_TMR_PORT.load(Ordering::Relaxed) as u16;
+    if port == 0 {
+        return None;
+    }
+    Some(unsafe { crate::console::inl(port) } & PM_TMR_MASK)
+}
+
+/// Selisih mikrodetik antara dua pembacaan PM timer. Aman untuk selang
+/// kurang dari ~4,6 detik (24-bit wrap).
+pub fn elapsed_us(start: u32, end: u32) -> u64 {
+    (end.wrapping_sub(start) & PM_TMR_MASK) as u64 * 1_000_000 / PM_TMR_HZ
+}
+
 pub fn init() {
     let Some(fadt_phys) = find_table(b"FACP") else {
         println!("acpi: FADT tidak ditemukan, fallback ke QEMU debug port");
@@ -322,14 +343,23 @@ pub fn init() {
         reset_value,
     };
 
+    if fadt.pm_tmr_len >= 4 && fadt.pm_tmr_blk != 0 {
+        PM_TMR_PORT.store(fadt.pm_tmr_blk, Ordering::Release);
+    }
+
     unsafe {
         POWER_INFO = info;
     }
     ACPI_READY.store(true, Ordering::Release);
 
     println!(
-        "acpi: FADT siap (PM1a=0x{:x}, PM1b=0x{:x}, SLP_TYPa={}, SLP_TYPb={}, reset={})",
-        info.pm1a_cnt_blk, info.pm1b_cnt_blk, slp_typa, slp_typb, reset_supported
+        "acpi: FADT siap (PM1a=0x{:x}, PM1b=0x{:x}, SLP_TYPa={}, SLP_TYPb={}, reset={}, tmr=0x{:x})",
+        info.pm1a_cnt_blk,
+        info.pm1b_cnt_blk,
+        slp_typa,
+        slp_typb,
+        reset_supported,
+        PM_TMR_PORT.load(Ordering::Relaxed)
     );
 }
 
