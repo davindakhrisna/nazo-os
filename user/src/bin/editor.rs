@@ -1,7 +1,9 @@
 #![no_std]
 #![no_main]
 
+#[path = "editor/buffer.rs"]
 mod buffer;
+#[path = "editor/render.rs"]
 mod render;
 
 use buffer::Editor;
