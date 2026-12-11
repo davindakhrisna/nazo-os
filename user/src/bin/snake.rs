@@ -25,6 +25,7 @@ struct Game {
     score: u32,
     time: u64,
     alive: bool,
+    started: bool,
 }
 
 impl Game {
@@ -37,12 +38,26 @@ impl Game {
             score: 0,
             time: 0,
             alive: true,
+            started: false,
         };
         for index in 0..game.len {
             game.snake[index] = (HEIGHT as u16 / 2) * WIDTH as u16 + (3 - index as u16);
         }
         game.food = game.pick_food();
         game
+    }
+
+    fn set_dir(&mut self, dir: Dir) {
+        let opposite = matches!(
+            (self.dir, dir),
+            (Dir::Up, Dir::Down)
+                | (Dir::Down, Dir::Up)
+                | (Dir::Left, Dir::Right)
+                | (Dir::Right, Dir::Left)
+        );
+        if !opposite {
+            self.dir = dir;
+        }
     }
 
     fn pick_food(&self) -> u16 {
@@ -81,12 +96,14 @@ impl Game {
             return;
         }
         let next = (ny * WIDTH + nx) as u16;
-        if self.snake[..self.len].contains(&next) {
+        let grow = next == self.food;
+        let body = if grow { self.len } else { self.len - 1 };
+        if self.snake[..body].contains(&next) {
             self.alive = false;
             return;
         }
 
-        if self.len < MAX_SNAKE {
+        if grow && self.len < MAX_SNAKE {
             self.len += 1;
         }
         for index in (1..self.len).rev() {
@@ -94,7 +111,7 @@ impl Game {
         }
         self.snake[0] = next;
 
-        if next == self.food {
+        if grow {
             self.score += 1;
             self.food = self.pick_food();
         }
@@ -116,6 +133,11 @@ impl Game {
         push(b'0' + ((self.score % 10) as u8));
         for byte in b"  (WASD/panah, q keluar)\n" {
             push(*byte);
+        }
+        if !self.started {
+            for byte in b"Tekan WASD/panah untuk mulai\n" {
+                push(*byte);
+            }
         }
         push(b'+');
         for _ in 0..WIDTH {
@@ -164,14 +186,35 @@ fn main() -> u64 {
             if user::read(user::FD_STDIN, &mut byte).unwrap_or(0) == 0 {
                 break;
             }
+
             match byte[0] {
                 b'q' | b'Q' => quit = true,
-                b'w' | b'W' | user::KEY_UP => game.dir = Dir::Up,
-                b's' | b'S' | user::KEY_DOWN => game.dir = Dir::Down,
-                b'a' | b'A' | user::KEY_LEFT => game.dir = Dir::Left,
-                b'd' | b'D' | user::KEY_RIGHT => game.dir = Dir::Right,
+                b'w' | b'W' | user::KEY_UP => {
+                    game.set_dir(Dir::Up);
+                    game.started = true;
+                }
+                b's' | b'S' | user::KEY_DOWN => {
+                    game.set_dir(Dir::Down);
+                    game.started = true;
+                }
+                b'a' | b'A' | user::KEY_LEFT => {
+                    game.set_dir(Dir::Left);
+                    game.started = true;
+                }
+                b'd' | b'D' | user::KEY_RIGHT => {
+                    game.set_dir(Dir::Right);
+                    game.started = true;
+                }
                 _ => {}
             }
+        }
+        if quit {
+            break;
+        }
+        if !game.started {
+            game.render();
+            let _ = user::sleep(120);
+            continue;
         }
 
         game.step();
@@ -180,10 +223,7 @@ fn main() -> u64 {
             break;
         }
         game.time += 1;
-        let _ = user::sleep(140);
-        if quit {
-            break;
-        }
+        let _ = user::sleep(150);
     }
 
     if !game.alive {

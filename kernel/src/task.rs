@@ -225,6 +225,14 @@ fn drain_pending_free(active: u64) {
     }
 }
 
+fn idle_entry() {
+    loop {
+        unsafe {
+            asm!("sti; hlt", options(nomem, nostack, preserves_flags));
+        }
+    }
+}
+
 extern "C" fn task_trampoline() -> ! {
     let entry = unsafe {
         let id = CURRENT_TASK;
@@ -276,6 +284,7 @@ pub fn init() {
         MAX_TASKS
     );
     test_address_space();
+    let _ = spawn(idle_entry);
 }
 
 #[allow(dead_code)]
