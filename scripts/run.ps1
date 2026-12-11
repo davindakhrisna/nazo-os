@@ -195,6 +195,12 @@ function Invoke-Smoke {
                 "selftest: ok clean-root",
                 "selftest: ok net",
                 "selftest: ok persist",
+                "selftest: ok readdir",
+                "selftest: ok truncate",
+                "selftest: ok write-all",
+                "selftest: ok file-limit",
+                "selftest: ok unlink-fd",
+                "selftest: ok direction-flag",
                 "nazo-os: boot complete"
             )
         } else {

@@ -2,8 +2,6 @@ use core::fmt;
 
 use crate::{Errno, FD_STDERR, FD_STDOUT, SysResult, close, open, read, write};
 
-const CHUNK: usize = 4096;
-
 pub struct File {
     fd: u64,
     closed: bool,
@@ -44,13 +42,8 @@ impl Drop for File {
     }
 }
 
-fn write_all(fd: u64, mut bytes: &[u8]) -> fmt::Result {
-    while !bytes.is_empty() {
-        let take = bytes.len().min(CHUNK);
-        write(fd, &bytes[..take]).map_err(|_| fmt::Error)?;
-        bytes = &bytes[take..];
-    }
-    Ok(())
+fn write_all(fd: u64, bytes: &[u8]) -> fmt::Result {
+    crate::write_all(fd, bytes).map_err(|_| fmt::Error)
 }
 
 impl fmt::Write for File {

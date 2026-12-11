@@ -46,6 +46,7 @@ core::arch::global_asm!(
     .section .text
     .globl isr_syscall
 isr_syscall:
+    cld
     push r15
     push r14
     push r13
@@ -286,6 +287,9 @@ fn sys_open(ptr: u64, len: u64, flags: u64, cs: u64) -> u64 {
     if let Some(node) = crate::fs::resolve_id(path)
         && crate::fs::is_file(node)
     {
+        if flags & 2 != 0 {
+            crate::fs::truncate(node);
+        }
         return match crate::task::fd_open_node(node) {
             Ok(fd) => fd,
             Err(err) => errno(err),
@@ -373,7 +377,10 @@ fn sys_spawn(ptr: u64, len: u64, cs: u64) -> u64 {
 }
 
 fn sys_log(cmd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
-    if len == 0 || (cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, len, true)) {
+    if len == 0
+        || len > MAX_WRITE
+        || (cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, len, true))
+    {
         return errno(Errno::InvalidArgument);
     }
     let buffer = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) };
@@ -411,7 +418,10 @@ fn sys_poll(fd: u64) -> u64 {
     if fd == FD_STDIN {
         return crate::keyboard::has_stdin() as u64;
     }
-    1
+    if fd == FD_STDOUT || fd == FD_STDERR {
+        return 1;
+    }
+    errno(Errno::BadFileDescriptor)
 }
 
 fn sys_readdir(ptr: u64, len: u64, index: u64, cs: u64) -> u64 {
@@ -446,6 +456,9 @@ fn sys_readdir(ptr: u64, len: u64, index: u64, cs: u64) -> u64 {
     let Some((name_len, is_dir)) = crate::fs::child_name(dir, index as usize, &mut name) else {
         return 0;
     };
+    if name_len > len as usize {
+        return errno(Errno::InvalidArgument);
+    }
     unsafe {
         core::ptr::copy_nonoverlapping(name.as_ptr(), ptr as *mut u8, name_len);
     }

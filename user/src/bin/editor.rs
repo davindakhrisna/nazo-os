@@ -91,21 +91,12 @@ impl<'a> Editor<'a> {
     }
 
     fn save(&self) -> bool {
-        let Ok(fd) = user::open(self.path, 1) else {
+        let Ok(fd) = user::open(self.path, user::O_CREATE | user::O_TRUNC) else {
             return false;
         };
-        let mut offset = 0usize;
-        while offset < self.len {
-            match user::write(fd, &self.data[offset..self.len]) {
-                Ok(0) | Err(_) => {
-                    let _ = user::close(fd);
-                    return false;
-                }
-                Ok(n) => offset += n as usize,
-            }
-        }
+        let saved = user::write_all(fd, &self.data[..self.len]).is_ok();
         let _ = user::close(fd);
-        true
+        saved
     }
 
     fn insert(&mut self, byte: u8) {

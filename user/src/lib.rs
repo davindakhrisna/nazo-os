@@ -29,6 +29,7 @@ fn decode(raw: u64) -> SysResult {
         -4 => Err(Errno::OutOfMemory),
         -5 => Err(Errno::BadFileDescriptor),
         -6 => Err(Errno::PermissionDenied),
+        -7 => Err(Errno::NoSpace),
         _ => Err(Errno::InvalidArgument),
     }
 }
@@ -165,6 +166,9 @@ pub fn read(fd: u64, buffer: &mut [u8]) -> SysResult {
     )
 }
 
+pub const O_CREATE: u64 = 1;
+pub const O_TRUNC: u64 = 2;
+
 pub fn open(path: &str, flags: u64) -> SysResult {
     syscall3(SYS_OPEN, path.as_ptr() as u64, path.len() as u64, flags)
 }
@@ -300,6 +304,18 @@ pub fn shutdown() -> ! {
     }
 }
 
+pub fn write_all(fd: u64, mut bytes: &[u8]) -> Result<(), Errno> {
+    while !bytes.is_empty() {
+        let take = bytes.len().min(4096);
+        let written = (write(fd, &bytes[..take])? as usize).min(take);
+        if written == 0 {
+            return Err(Errno::NoSpace);
+        }
+        bytes = &bytes[written..];
+    }
+    Ok(())
+}
+
 pub fn kill(pid: usize) -> SysResult {
     syscall2(SYS_KILL, pid as u64, 2)
 }
@@ -366,8 +382,7 @@ struct Writer {
 
 impl Write for Writer {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        let _ = write(self.fd, text.as_bytes());
-        Ok(())
+        write_all(self.fd, text.as_bytes()).map_err(|_| fmt::Error)
     }
 }
 
