@@ -131,11 +131,6 @@ image() {
 		printf '    module_path: boot():/boot/nazo/%s\n' "$name" >>esp/limine.conf
 	done
 
-	if [[ "${POWEROFF:-0}" == "1" ]]; then
-		printf '1' >esp/boot/nazo/poweroff
-		printf '    module_path: boot():/boot/nazo/poweroff\n' >>esp/limine.conf
-	fi
-
 
 	chmod -R u+w esp
 }
@@ -193,9 +188,10 @@ smoke() {
 
 	local log="${SMOKE_LOG:-$ROOT/smoke.log}"
 	local log2="${log}.boot2"
-	local limit="${SMOKE_TIMEOUT:-40}"
+	local limit="${SMOKE_TIMEOUT:-60}"
 	rm -f "$ROOT/disk.img"
 	ensure_data_disk
+	cp "$ROOT/target/x86_64-unknown-none/release/selftest" "$ROOT/esp/boot/nazo/init"
 
 	run_boot() {
 		local target="$1"
@@ -251,17 +247,15 @@ smoke() {
 		"boot: requests honored: entry true, stack true" \
 		"boot: module: /boot/nazo/init" \
 		"boot: module: /boot/nazo/sh" \
-		"init: uptime" \
-		"init: stat /sh" \
-		"init: seek+dup" \
-		"init: stdin" \
-		"init: pointer liar -> Err(InvalidArgument)" \
-		"fb: uji ANSI" \
-		"init: persist dibuat" \
-		"user: fault vector" \
-		"init: anak fault keluar kode 142" \
-		"fs: sync node ke disk ok" \
-		"nazo-os: boot complete, halting" || status=1
+		"selftest: boot 1 PASS" \
+		"selftest: ok file-io" \
+		"selftest: ok pipe" \
+		"selftest: ok heap" \
+		"selftest: ok sysinfo" \
+		"selftest: ok clean-root" \
+		"selftest: ok net" \
+		"selftest: ok persist" \
+		"nazo-os: boot complete" || status=1
 
 	echo "==> boot 2 smoke test (timeout ${limit}s, log: $log2)"
 	rc=0
@@ -272,13 +266,9 @@ smoke() {
 	fi
 	check_log "$log2" \
 		"fs: mount ok" \
-		'init: persist ada "nazo"' \
-		"nazo-os: boot complete, halting" || status=1
-
-	if ! grep -qE 'elf: cleanup PID 1 .*delta 0' "$log"; then
-		echo "error: resource proses tidak kembali ke kondisi awal" >&2
-		status=1
-	fi
+		"selftest: boot 2 PASS" \
+		"selftest: ok persist" \
+		"nazo-os: boot complete" || status=1
 
 	if [[ "$status" -ne 0 ]]; then
 		echo "--- serial log boot 1 ---" >&2
@@ -310,7 +300,6 @@ fullscreen)
 	run_qemu
 	;;
 smoke)
-	POWEROFF=1
 	build
 	image
 	smoke

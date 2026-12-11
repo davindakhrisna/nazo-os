@@ -360,6 +360,16 @@ pub fn frame_stats() -> FrameStats {
     FRAME_ALLOCATOR.lock().stats()
 }
 
+pub fn usage_kib() -> (u64, u64, u64) {
+    let stats = frame_stats();
+    let page_kib = PAGE_SIZE / 1024;
+    (
+        (stats.total as u64) * page_kib,
+        (stats.used as u64) * page_kib,
+        (stats.free as u64) * page_kib,
+    )
+}
+
 #[repr(C, align(4096))]
 pub struct PageTable {
     pub entries: [u64; 512],

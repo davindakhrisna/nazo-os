@@ -521,8 +521,5 @@ pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared:
     if path == "/sh" {
         crate::console::begin_shell();
     }
-    if crate::fs::find("/poweroff").is_some() {
-        crate::keyboard::inject(b"exit\n");
-    }
     Ok(())
 }

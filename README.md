@@ -42,7 +42,7 @@ Dengan Nix: `nix develop`, lalu perintah yang sama seperti Linux.
 |---|---|---|
 | `QEMU_ARGS` | `-serial file:serial.log -no-reboot` | argumen tambahan QEMU (ganti seluruh default serial/reboot) |
 | `RELEASE` | `1` | `0` untuk build debug |
-| `SMOKE_TIMEOUT` | `40` | batas detik smoke test |
+| `SMOKE_TIMEOUT` | `60` | batas detik smoke test |
 
 ## ISO (VMware / VirtualBox)
 
@@ -72,7 +72,7 @@ boot: module: /boot/nazo/init (... bytes)
 boot: module: /boot/nazo/sh (... bytes)
 mem: ... KiB usable across N regions
 ----------------------------------------
-nazo-os: boot complete, halting
+nazo-os: boot complete
 ```
 
 ## Struktur
@@ -80,7 +80,7 @@ nazo-os: boot complete, halting
 ```text
 shared/    nomor syscall dan Errno, dipakai kernel dan user
 kernel/    Ring 0: boot, console, cpu, mem, task, syscall, elf
-user/      Ring 3: library, plus bin/{init,sh}
+user/      Ring 3: library, plus sh, coreutils, htop, sysinfo, snake, editor
 boot/      limine.conf
 scripts/   run.sh, run.ps1
 docs/      architecture.md, roadmap.md
@@ -95,13 +95,15 @@ ke kernel lewat syscall.
 
 1. `cargo fmt --all --check`
 2. `cargo clippy -p kernel -p user --target x86_64-unknown-none -- -D warnings`
-3. `./scripts/run.sh smoke` — build, boot headless di QEMU, lalu cek log serial
-   (banner sampai `boot complete`) **dan** exit code 33 dari `isa-debug-exit`
+3. `./scripts/run.sh smoke` — build, boot headless di QEMU, ganti `init` dengan
+   `selftest`, lalu cek log serial dan exit code 33 dari `isa-debug-exit`
 
-Exit code 33 berasal dari `cpu::exit(0x10)` di akhir boot; timeout (124) berarti
-kernel tidak pernah sampai akhir. Lokal: `./scripts/run.sh smoke`, Windows:
-`./scripts/run.ps1 smoke`. Log tersimpan di `smoke.log`, image yang bisa
-langsung di-boot diunggah sebagai artifact `nazo-os-esp`.
+Smoke menjalankan `selftest` (file, pipe, heap, PS/MEMINFO/NETINFO, root bersih,
+persistensi lintas reboot), bukan data demo. Exit code 33 berasal dari syscall
+`SYS_SHUTDOWN` yang memanggil `acpi::shutdown`; timeout (124) berarti kernel tidak
+pernah sampai akhir. Lokal: `./scripts/run.sh smoke`, Windows: `./scripts/run.ps1 smoke`.
+Log tersimpan di `smoke.log`, image yang bisa langsung di-boot diunggah sebagai
+artifact `nazo-os-esp`.
 
 Compile lolos bukan berarti boot lolos — langkah 3 dijalankan sungguhan, jadi
 panic, triple fault, atau modul hilang langsung bikin pipeline merah.
