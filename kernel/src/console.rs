@@ -30,6 +30,20 @@ pub unsafe fn inb(port: u16) -> u8 {
     value
 }
 
+pub unsafe fn inl(port: u16) -> u32 {
+    let value: u32;
+
+    unsafe {
+        core::arch::asm!(
+            "in eax, dx",
+            out("eax") value,
+            in("dx") port,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    value
+}
+
 pub fn init() {
     unsafe {
         outb(COM1 + 1, 0x00);
@@ -90,9 +104,9 @@ pub fn write_bytes(bytes: &[u8]) {
     for &byte in bytes {
         crate::logbuf::capture_boot(&[byte]);
         write_byte(byte);
-        if USER_DRAW.load(Ordering::Relaxed) {
-            crate::fb::put_byte(byte);
-        }
+    }
+    if USER_DRAW.load(Ordering::Relaxed) {
+        crate::fb::write_bytes(bytes);
     }
 }
 
