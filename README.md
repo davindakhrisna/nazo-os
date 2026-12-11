@@ -1,114 +1,69 @@
 # nazo-os
 
-OS x86_64 kecil yang ditulis dengan Rust. Boot lewat UEFI memakai
-[Limine](https://limine-bootloader.org/), mulai di long mode 64-bit, dan
-disiapkan untuk berkembang dari Ring 0 (kernel) sampai Ring 3 (system library
-dan program user).
+OS x86_64 kecil untuk belajar: kernel Ring 0, system library dan program Ring 3,
+tanpa `std`. Boot lewat UEFI + [Limine](https://limine-bootloader.org/).
 
-> **Status:** M0. Kernel boot, mencetak banner, memory map Limine, HHDM, dan
-> info framebuffer lewat serial, lalu halt. Scheduling, syscall, dan user mode
-> masih stub.
+## Status
 
-## Kebutuhan
+- Kernel: GDT/IDT, paging per-proses, heap, APIC/ACPI, timer APIC (dikalibrasi
+  ke PIT), task scheduler, syscall `int 0x80`, ELF loader, ATA PIO, ramfs
+  persisten, e1000, keyboard PS/2.
+- Konsol teks di framebuffer (grid + shadow, hanya sel berubah yang digambar),
+  serial tetap sumber kebenaran untuk debug.
+- User space: `sh`, coreutils (`ls`, `cat`, `cp`, `mv`, `rm`, ...),
+  `htop`, `sysinfo`, `editor`, `snake`, `calc`, `selftest`.
 
-- Rust **nightly** lewat [rustup](https://rustup.rs). Versi dipin di
-  `rust-toolchain.toml`, jadi cargo otomatis memasang toolchain dan targetnya.
-- QEMU (`qemu-system-x86_64`) beserta firmware UEFI OVMF.
-- `curl` atau `wget` untuk mengunduh Limine saat pertama dijalankan.
+## Butuh
 
-```bash
-# Debian / Ubuntu
-sudo apt install qemu-system-x86 ovmf curl
-# Arch
-sudo pacman -S qemu-system-x86 edk2-ovmf curl
-# macOS
-brew install qemu
-```
-
-Windows: pakai QEMU for Windows (pastikan ada di `PATH`), lalu jalankan
-`./scripts/run.ps1`. macOS dan Windows memakai OVMF yang ikut QEMU.
-Dengan Nix: `nix develop`, lalu perintah yang sama seperti Linux.
+Rust nightly (dipin di `rust-toolchain.toml`), `qemu-system-x86_64` + OVMF,
+dan `curl` atau `wget`. Untuk ISO: `xorriso`, `make`, dan `cc`.
 
 ## Menjalankan
 
 ```bash
-./scripts/run.sh          # build, susun esp/, boot di QEMU
-./scripts/run.sh build    # build kernel dan program user saja
-./scripts/run.sh smoke    # boot headless, nilai log serial, exit code jujur
-./scripts/run.sh clean    # hapus esp/, cache Limine, dan smoke.log
+./scripts/run.sh          # build + boot QEMU
+./scripts/run.sh build    # build kernel dan program user
+./scripts/run.sh smoke    # boot headless + selftest, exit code jujur
+./scripts/iso.sh          # ISO hybrid BIOS + UEFI (VMware/VirtualBox)
 ```
 
-| Variabel | Default | Arti |
-|---|---|---|
-| `QEMU_ARGS` | `-serial file:serial.log -no-reboot` | argumen tambahan QEMU (ganti seluruh default serial/reboot) |
-| `RELEASE` | `1` | `0` untuk build debug |
-| `SMOKE_TIMEOUT` | `60` | batas detik smoke test |
-
-## ISO (VMware / VirtualBox)
-
-```bash
-./scripts/iso.sh                        # hasil: nazo-os.iso (hybrid BIOS + UEFI)
-ISO_OUT=/tmp/nazo-os.iso ./scripts/iso.sh
-```
-
-Butuh `xorriso` serta `make`/`cc` (host tool Limine dibangun otomatis). ISO hybrid bisa
-diboot di BIOS maupun UEFI; di VMware/VirtualBox cukup lampirkan ISO ke VM (aktifkan EFI
-di setting VM untuk mode UEFI).
-
-CI membangun ISO di setiap PR (artefak `nazo-os-iso`). Setiap push ke `main`, CI
-memperbarui tag `experimental` dan mengunggah ISO ke release prerelease `experimental`;
-release stabil/lain tidak disentuh.
-
-Keluaran serial yang diharapkan (alamat tergantung firmware dan QEMU):
-
-```text
-nazo-os kernel v0.1.0
-----------------------------------------
-boot: Limine base revision: ok
-boot: HHDM offset: 0x...
-boot: memory regions: N
-boot: requests honored: entry true, stack true
-boot: module: /boot/nazo/init (... bytes)
-boot: module: /boot/nazo/sh (... bytes)
-mem: ... KiB usable across N regions
-----------------------------------------
-nazo-os: boot complete
-```
+Variabel: `RELEASE=0` (build debug), `QEMU_ARGS`, `LIMINE_DIR`, `OVMF_CODE`.
 
 ## Struktur
 
 ```text
-shared/    nomor syscall dan Errno, dipakai kernel dan user
-kernel/    Ring 0: boot, console, cpu, mem, task, syscall, elf
-user/      Ring 3: library, plus sh, coreutils, htop, sysinfo, snake, editor
-boot/      limine.conf
-scripts/   run.sh, run.ps1
-docs/      architecture.md, roadmap.md
+shared/   nomor syscall + Errno
+kernel/   Ring 0: boot, cpu, mem, task, syscall, fs, disk, net, fb
+user/     Ring 3: system library + program
+boot/     limine.conf
+scripts/  run.sh, run.ps1, iso.sh
 ```
 
 Satu aturan: kernel tidak pernah link kode user, dan program user hanya bicara
 ke kernel lewat syscall.
 
+## Catatan rilis terbaru
+
+- **Framebuffer**: konsol menyimpan grid teks + shadow dan hanya menggambar sel
+  yang berubah. Repaint layar penuh 1080p ~7 ms; sebelumnya tiap frame/keystroke
+  bisa ratusan ms sampai lebih dari 1 detik. `ESC[2J` dan scroll tidak lagi
+  menyalin 8 MB setiap kali.
+- **Timer**: tick APIC dikalibrasi ke PIT saat boot. Sebelumnya timer berjalan
+  ~6x terlalu cepat di QEMU, jadi `sleep()`, `uptime`, dan tick scheduler
+  meleset. Perilaku ini sengaja berubah: snake sekarang ~6-7 fps sesuai desain
+  150 ms/step, bukan puluhan fps.
+- **ATA**: timeout baca/tulis/flush memakai deadline PM timer ACPI, bukan
+  jumlah putaran tetap, supaya tidak flaky saat host lambat.
+- **User space**: help editor (ESC h) menunggu tombol, `calc` punya help, dan
+  `tui::parse_key` menerima kode tombol kernel (`0x80`-`0x83`).
+
+## Batasan
+
+- Satu layar teks (maksimal 256x100 sel); warna/SGR belum diimplementasikan.
+- SMP belum ada; jaringan masih minimal (ARP/IP/UDP di atas e1000).
+
 ## CI
 
-`.github/workflows/ci.yml` jalan di setiap push ke `main` dan setiap PR:
-
-1. `cargo fmt --all --check`
-2. `cargo clippy -p kernel -p user --target x86_64-unknown-none -- -D warnings`
-3. `./scripts/run.sh smoke` — build, boot headless di QEMU, ganti `init` dengan
-   `selftest`, lalu cek log serial dan exit code 33 dari `isa-debug-exit`
-
-Smoke menjalankan `selftest` (file, pipe, heap, PS/MEMINFO/NETINFO, root bersih,
-persistensi lintas reboot), bukan data demo. Exit code 33 berasal dari syscall
-`SYS_SHUTDOWN` yang memanggil `acpi::shutdown`; timeout (124) berarti kernel tidak
-pernah sampai akhir. Lokal: `./scripts/run.sh smoke`, Windows: `./scripts/run.ps1 smoke`.
-Log tersimpan di `smoke.log`, image yang bisa langsung di-boot diunggah sebagai
-artifact `nazo-os-esp`.
-
-Compile lolos bukan berarti boot lolos — langkah 3 dijalankan sungguhan, jadi
-panic, triple fault, atau modul hilang langsung bikin pipeline merah.
-
-## Dokumentasi
-
-- [docs/architecture.md](docs/architecture.md) — bentuk proyek dan batas modul
-- [docs/roadmap.md](docs/roadmap.md) — milestone berikutnya
+`.github/workflows/ci.yml` menjalankan `cargo test -p shared`, fmt, clippy, dan
+smoke boot 2x di QEMU. `.github/workflows/iso.yml` membangun ISO, boot ISO,
+lalu memperbarui prerelease `experimental` setiap push ke `main`.
