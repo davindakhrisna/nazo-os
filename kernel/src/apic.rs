@@ -14,7 +14,11 @@ const LAPIC_EOI: u32 = 0x0B0;
 const LAPIC_SVR: u32 = 0x0F0;
 const LAPIC_LVT_TIMER: u32 = 0x320;
 const LAPIC_TIMER_INITCNT: u32 = 0x380;
+const LAPIC_TIMER_CURCNT: u32 = 0x390;
 const LAPIC_TIMER_DIV: u32 = 0x3E0;
+
+/// Frekuensi input PIT (channel 2, PC speaker).
+const PIT_HZ: u64 = 1_193_182;
 
 const X2APIC_MSR_BASE: u32 = 0x800;
 const LAPIC_MMIO_VIRT: u64 = 0xFFFF_FF00_0000_0000;
@@ -136,6 +140,67 @@ unsafe fn lapic_write(reg: u32, val: u32) {
         unsafe { wrmsr(X2APIC_MSR_BASE + (reg >> 4), val as u64) };
     } else {
         unsafe { write_volatile((LAPIC_VIRT + reg as u64) as *mut u32, val) };
+    }
+}
+
+unsafe fn pit2_one_shot(count: u16) {
+    unsafe {
+        let control = crate::console::inb(0x61);
+        crate::console::outb(0x61, (control & !0x02) | 0x01);
+        crate::console::outb(0x43, 0xB0);
+        crate::console::outb(0x42, (count & 0xFF) as u8);
+        crate::console::outb(0x42, (count >> 8) as u8);
+    }
+}
+
+unsafe fn pit2_output_high() -> bool {
+    unsafe { crate::console::inb(0x61) & 0x20 != 0 }
+}
+
+/// Ukur frekuensi bus LAPIC terhadap PIT channel 2 (1.193182 MHz), lalu
+/// hitung nilai reload untuk timer periodik 100 Hz dengan divider 16.
+///
+/// Nilai tetap 100_000 mengasumsikan bus 160 MHz. Di QEMU bus x86 TCG
+/// berjalan sekitar 1 GHz, jadi timer meleset beberapa kali lipat; kalibrasi
+/// ini membuat tick scheduler dan durasi tidur mengikuti detik sebenarnya.
+unsafe fn calibrate_timer() -> u32 {
+    const WINDOW_TICKS: u16 = 5966; // 5 ms
+    unsafe {
+        lapic_write(LAPIC_TIMER_DIV, 0x0B); // divide by 1, pengukuran halus
+        lapic_write(LAPIC_LVT_TIMER, 48); // one-shot
+        lapic_write(LAPIC_TIMER_INITCNT, 50_000_000);
+        pit2_one_shot(WINDOW_TICKS);
+        let start = lapic_read(LAPIC_TIMER_CURCNT);
+        let mut spins: u32 = 0;
+        while !pit2_output_high() {
+            spins += 1;
+            if spins > 200_000_000 {
+                lapic_write(LAPIC_TIMER_INITCNT, 0);
+                return 100_000;
+            }
+            core::hint::spin_loop();
+        }
+        let end = lapic_read(LAPIC_TIMER_CURCNT);
+        lapic_write(LAPIC_TIMER_INITCNT, 0);
+
+        let elapsed = start.wrapping_sub(end) as u64;
+        if elapsed < PIT_HZ / 1000 {
+            return 100_000;
+        }
+        let bus_hz = elapsed.saturating_mul(PIT_HZ) / WINDOW_TICKS as u64;
+        if !(1_000_000..=40_000_000_000).contains(&bus_hz) {
+            return 100_000;
+        }
+        let reload = bus_hz / 1600; // 100 Hz dengan divider 16
+        if reload == 0 || reload > u32::MAX as u64 {
+            return 100_000;
+        }
+        crate::println!(
+            "apic: timer bus ~{} Hz, reload {} (target 100 Hz)",
+            bus_hz,
+            reload
+        );
+        reload as u32
     }
 }
 
@@ -353,9 +418,10 @@ pub fn init() {
         }
 
         lapic_write(LAPIC_SVR, 0x100 | 0xFF);
+        let timer_reload = calibrate_timer();
         lapic_write(LAPIC_TIMER_DIV, 0x03);
         lapic_write(LAPIC_LVT_TIMER, 0x20000 | 48);
-        lapic_write(LAPIC_TIMER_INITCNT, 100_000);
+        lapic_write(LAPIC_TIMER_INITCNT, timer_reload);
     }
 
     let lapic_id = unsafe {
