@@ -65,10 +65,31 @@ pub fn check_write_all() -> bool {
     let mut file = user::io::File::from_raw_fd(fds[1]);
     let data = [b'x'; 4200];
     let text = core::str::from_utf8(&data).unwrap_or("");
-    let result = core::fmt::write(&mut file, format_args!("{}", text));
+    let full_err = core::fmt::write(&mut file, format_args!("{}", text)).is_err();
     let _ = user::close(fds[0]);
     drop(file);
-    result.is_err()
+    if !full_err {
+        return false;
+    }
+
+    let mut fds2 = [0u64; 2];
+    if user::pipe(&mut fds2).is_err() {
+        return false;
+    }
+    let payload = [b'k'; 512];
+    let ok_write = user::write_all(fds2[1], &payload).is_ok();
+    let _ = user::close(fds2[1]);
+    let mut out = [0u8; 512];
+    let mut total = 0usize;
+    while total < out.len() {
+        match user::read(fds2[0], &mut out[total..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => total += n as usize,
+        }
+    }
+    let eof = matches!(user::read(fds2[0], &mut [0u8; 1]), Ok(0));
+    let _ = user::close(fds2[0]);
+    ok_write && total == payload.len() && out == payload && eof
 }
 
 pub fn check_file_limit() -> bool {
@@ -105,10 +126,9 @@ pub fn check_unlinked_fd() -> bool {
 
     let mut buffer = [0u8; 4];
     let result = user::read(fd, &mut buffer);
-    let stale = matches!(result, Ok(n) if n > 0) && &buffer[..3] == b"BBB";
     let _ = user::close(fd);
     let _ = user::unlink(B);
-    !stale
+    matches!(result, Err(user::Errno::BadFileDescriptor))
 }
 
 pub fn check_persist_token() -> bool {
