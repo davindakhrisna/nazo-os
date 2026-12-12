@@ -8,7 +8,7 @@ use user::{ProcInfo, getpid, meminfo, netinfo, print, println, ps, time};
 user::entry!(main);
 
 fn print_ip(ip: [u8; 4]) {
-    println!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
+    print!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
 }
 
 fn main() -> u64 {

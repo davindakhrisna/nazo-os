@@ -17,6 +17,11 @@ fn main() -> u64 {
         eprint!("sleep: angka tidak valid: {}\n", value);
         return 1;
     };
-    let _ = user::sleep(seconds.saturating_mul(1000));
+    let mut remaining_ms = seconds.saturating_mul(1000);
+    while remaining_ms > 0 {
+        let chunk = remaining_ms.min(60_000);
+        let _ = user::sleep(chunk);
+        remaining_ms -= chunk;
+    }
     0
 }
