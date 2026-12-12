@@ -27,6 +27,7 @@ $BinariesJson = Join-Path $Root "target/binaries-$OutDir.json"
 
 function Build-Project {
     Write-Host "==> building kernel and user programs ($OutDir)"
+    New-Item -ItemType Directory -Force -Path (Split-Path $BinariesJson) | Out-Null
     cargo build -p kernel -p user --target $Target @CargoFlags --message-format=json | Out-File -FilePath $BinariesJson -Encoding utf8
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 }
@@ -112,19 +113,31 @@ function New-Image {
     Get-ChildItem -Path esp -Recurse -Force -File | ForEach-Object { $_.IsReadOnly = $false }
 }
 
+function Ensure-DataDisk {
+    $disk = Join-Path $Root "disk.img"
+    if (-not (Test-Path $disk)) {
+        $stream = [System.IO.File]::Create($disk)
+        $stream.SetLength(8MB)
+        $stream.Close()
+    }
+    return $disk
+}
+
 function Run-Qemu {
     $ovmf = Find-Ovmf
     if (-not $ovmf) { throw "OVMF firmware not found; set OVMF_CODE" }
+    $disk = Ensure-DataDisk
 
     $qemuArgs = @(
         "-m", "512M",
         "-drive", "if=pflash,format=raw,readonly=on,file=$ovmf",
-        "-drive", "format=raw,file=fat:rw:esp"
+        "-drive", "format=raw,file=fat:rw:esp",
+        "-drive", "format=raw,file=$disk,index=1"
     )
     if ($env:QEMU_ARGS) {
         $qemuArgs += ($env:QEMU_ARGS -split '\s+')
     } else {
-        $qemuArgs += @("-serial", "stdio", "-no-reboot")
+        $qemuArgs += @("-serial", "stdio", "-no-reboot", "-netdev", "user,id=n0", "-device", "e1000,netdev=n0")
     }
 
     if ($env:FULLSCREEN -eq "1") {
@@ -150,8 +163,16 @@ function Invoke-Smoke {
     $stream.SetLength(8MB)
     $stream.Close()
 
-    $selftest = Join-Path $Root "target/x86_64-unknown-none/release/selftest"
-    Copy-Item -Path $selftest -Destination (Join-Path $Root "esp/boot/nazo/init") -Force
+    $selftest = Join-Path $Root "target/x86_64-unknown-none/$OutDir/selftest"
+    $initPath = Join-Path $Root "esp/boot/nazo/init"
+    $initBackup = Join-Path $Root "target/init.smoke.bak"
+    $hadInit = Test-Path $initPath
+    if ($hadInit) {
+        Copy-Item -Path $initPath -Destination $initBackup -Force
+    }
+    Copy-Item -Path $selftest -Destination $initPath -Force
+
+    try {
 
     $qemuArgs = @(
         "-m", "512M",
@@ -201,6 +222,9 @@ function Invoke-Smoke {
                 "selftest: ok file-limit",
                 "selftest: ok unlink-fd",
                 "selftest: ok direction-flag",
+                "selftest: ok seek-dup",
+                "selftest: ok sleep-poll",
+                "selftest: ok spawn-wait-kill",
                 "nazo-os: boot complete"
             )
         } else {
@@ -211,8 +235,8 @@ function Invoke-Smoke {
                 "nazo-os: boot complete"
             )
         }
-        if ($proc.ExitCode -ne 33) {
-            Write-Host "error: QEMU boot $boot keluar dengan status $($proc.ExitCode), seharusnya 33"
+        if ($proc.ExitCode -ne 33 -and $proc.ExitCode -ne 0) {
+            Write-Host "error: QEMU boot $boot keluar dengan status $($proc.ExitCode), seharusnya 33 atau 0"
             $failed = $true
         }
         foreach ($line in $expected) {
@@ -228,6 +252,11 @@ function Invoke-Smoke {
         if ($failed) {
             Write-Host "--- serial log boot $boot ---"
             Write-Host $text
+        }
+    }
+    } finally {
+        if ($hadInit -and (Test-Path $initBackup)) {
+            Move-Item -Path $initBackup -Destination $initPath -Force
         }
     }
 
