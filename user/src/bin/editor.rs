@@ -4,6 +4,9 @@
 use user::eprint;
 
 const MAX: usize = 4096;
+const VIEW_ROWS: usize = 28;
+const KEY_PAGE_UP: u8 = 0x87;
+const KEY_PAGE_DOWN: u8 = 0x88;
 const DEFAULT_FILE: &str = "catatan.txt";
 
 user::entry!(main);
@@ -56,6 +59,8 @@ struct Editor<'a> {
     data: [u8; MAX],
     len: usize,
     cursor: usize,
+    scroll_row: usize,
+    status: &'static str,
     path: &'a str,
 }
 
@@ -65,6 +70,8 @@ impl<'a> Editor<'a> {
             data: [0; MAX],
             len: 0,
             cursor: 0,
+            scroll_row: 0,
+            status: "",
             path,
         };
         let Ok(fd) = user::open(path, 0) else {
@@ -87,6 +94,7 @@ impl<'a> Editor<'a> {
         }
         let _ = user::close(fd);
         editor.cursor = editor.len;
+        editor.sync_scroll();
         editor
     }
 
@@ -94,9 +102,9 @@ impl<'a> Editor<'a> {
         let Ok(fd) = user::open(self.path, user::O_CREATE | user::O_TRUNC) else {
             return false;
         };
-        let saved = user::write_all(fd, &self.data[..self.len]).is_ok();
+        let wrote = user::write_all(fd, &self.data[..self.len]).is_ok();
         let _ = user::close(fd);
-        saved
+        wrote && user::sync().is_ok()
     }
 
     fn insert(&mut self, byte: u8) {
@@ -176,30 +184,86 @@ impl<'a> Editor<'a> {
         self.cursor = (next_start + column).min(next_end);
     }
 
-    fn render(&self) {
+    fn cursor_pos(&self) -> (usize, usize) {
+        let mut row = 0usize;
+        let mut col = 0usize;
+        for &b in &self.data[..self.cursor] {
+            if b == b'\n' {
+                row += 1;
+                col = 0;
+            } else {
+                col += 1;
+            }
+        }
+        (row, col)
+    }
+
+    fn sync_scroll(&mut self) {
+        let (row, _) = self.cursor_pos();
+        if row < self.scroll_row {
+            self.scroll_row = row;
+        } else if row >= self.scroll_row + VIEW_ROWS {
+            self.scroll_row = row + 1 - VIEW_ROWS;
+        }
+    }
+
+    fn render(&mut self) {
+        self.sync_scroll();
+        let (cursor_row, cursor_col) = self.cursor_pos();
+
         let mut out = Out::new();
         out.push_str(b"\x1b[2J\x1b[H");
         out.push_str(b"editor: ");
         out.push_str(self.path.as_bytes());
         out.push_str(b"  (");
         out.push_num(self.len);
-        out.push_str(b" byte)  ESC s simpan | ESC q keluar | ESC h bantuan\n");
+        out.push_str(b" B)");
+        if !self.status.is_empty() {
+            out.push_str(b" [");
+            out.push_str(self.status.as_bytes());
+            out.push(b']');
+        }
+        out.push_str(b"  ESC s simpan | ESC q keluar | ESC h bantuan\n");
 
-        for index in 0..=self.len {
-            if index == self.cursor {
-                out.push(b'|');
+        let mut row = 0usize;
+        let end_row = self.scroll_row + VIEW_ROWS;
+        for &byte in &self.data[..self.len] {
+            if byte == b'\n' {
+                if row >= self.scroll_row && row < end_row {
+                    out.push(b'\n');
+                }
+                row += 1;
+                if row >= end_row {
+                    break;
+                }
+                continue;
             }
-            if index < self.len {
-                out.push(self.data[index]);
+            if row >= self.scroll_row && row < end_row {
+                let safe = if byte == b'\t' {
+                    b' '
+                } else if byte < 0x20 || byte == 0x7f {
+                    b'?'
+                } else {
+                    byte
+                };
+                out.push(safe);
             }
         }
-        out.push(b'\n');
-        let _ = user::write(user::FD_STDOUT, &out.data[..out.len]);
+
+        let screen_row = 2 + cursor_row.saturating_sub(self.scroll_row);
+        let screen_col = 1 + cursor_col;
+        out.push_str(b"\x1b[");
+        out.push_num(screen_row);
+        out.push(b';');
+        out.push_num(screen_col);
+        out.push_str(b"H\x1b[?25h");
+
+        let _ = user::write_all(user::FD_STDOUT, &out.data[..out.len]);
     }
 }
 
 fn main() -> u64 {
-    let mut args = [0u8; 128];
+    let mut args = [0u8; 256];
     let len = user::args(&mut args).unwrap_or(0) as usize;
     let text = core::str::from_utf8(&args[..len]).unwrap_or("");
     let path = text.split_ascii_whitespace().next().unwrap_or(DEFAULT_FILE);
@@ -213,6 +277,7 @@ fn main() -> u64 {
         if user::read(user::FD_STDIN, &mut byte).unwrap_or(0) == 0 {
             break;
         }
+        editor.status = "";
 
         match byte[0] {
             0x1b => {
@@ -222,17 +287,19 @@ fn main() -> u64 {
                 }
                 match key[0] {
                     b's' => {
-                        if !editor.save() {
-                            eprint!("editor: gagal menyimpan '{}'\n", path);
-                        }
+                        editor.status = if editor.save() {
+                            "tersimpan"
+                        } else {
+                            "gagal menyimpan"
+                        };
                     }
                     b'q' => break,
                     b'h' => {
                         eprint!(
-                            "editor: ketik untuk menyisip, Enter baris baru, Backspace hapus\n"
+                            "\x1b[2J\x1b[Heditor: ketik untuk menyisip, Enter baris baru, Backspace hapus\n"
                         );
                         eprint!(
-                            "panah/Home/End gerak, Delete hapus kanan, ESC s simpan, ESC q keluar\n"
+                            "panah/Home/End/PageUp/PageDown gerak, Delete hapus kanan, ESC s simpan, ESC q keluar\n"
                         );
                         eprint!("tekan tombol apa saja untuk kembali ke editor\n");
                         let mut wait = [0u8; 1];
@@ -251,12 +318,23 @@ fn main() -> u64 {
             }
             user::KEY_UP => editor.move_up(),
             user::KEY_DOWN => editor.move_down(),
+            KEY_PAGE_UP => {
+                for _ in 0..VIEW_ROWS {
+                    editor.move_up();
+                }
+            }
+            KEY_PAGE_DOWN => {
+                for _ in 0..VIEW_ROWS {
+                    editor.move_down();
+                }
+            }
             user::KEY_HOME => editor.cursor = editor.line_start(),
             user::KEY_END => editor.cursor = editor.line_end(),
             user::KEY_DELETE => editor.delete_at_cursor(),
-            byte if byte >= 0x20 => editor.insert(byte),
+            byte if (0x20..0x7f).contains(&byte) => editor.insert(byte),
             _ => {}
         }
     }
+    let _ = user::write_all(user::FD_STDOUT, b"\x1b[2J\x1b[H");
     0
 }
