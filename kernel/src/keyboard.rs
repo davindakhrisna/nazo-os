@@ -1,7 +1,6 @@
 use crate::console::inb;
 use crate::mem::SpinLock;
 use crate::println;
-use core::arch::asm;
 
 const RING_CAP: usize = 64;
 
@@ -35,9 +34,11 @@ struct KeyboardState {
     ring: [Option<KeyEvent>; RING_CAP],
     head: usize,
     tail: usize,
-    shift: bool,
+    lshift: bool,
+    rshift: bool,
     caps_lock: bool,
-    ctrl: bool,
+    lctrl: bool,
+    rctrl: bool,
     extended: bool,
 }
 
@@ -47,11 +48,21 @@ impl KeyboardState {
             ring: [None; RING_CAP],
             head: 0,
             tail: 0,
-            shift: false,
+            lshift: false,
+            rshift: false,
             caps_lock: false,
-            ctrl: false,
+            lctrl: false,
+            rctrl: false,
             extended: false,
         }
+    }
+
+    fn shift(&self) -> bool {
+        self.lshift || self.rshift
+    }
+
+    fn ctrl(&self) -> bool {
+        self.lctrl || self.rctrl
     }
 
     fn push(&mut self, ev: KeyEvent) {
@@ -106,8 +117,11 @@ pub fn on_irq1() {
 
     if kb.extended {
         kb.extended = false;
+        if make == 0x1D {
+            kb.rctrl = pressed;
+            return;
+        }
         let code = match make {
-            0x1D => Some(KeyCode::RightCtrl),
             0x47 => Some(KeyCode::Home),
             0x48 => Some(KeyCode::ArrowUp),
             0x49 => Some(KeyCode::PageUp),
@@ -128,10 +142,13 @@ pub fn on_irq1() {
 
     match make {
         0x1D => {
-            kb.ctrl = pressed;
+            kb.lctrl = pressed;
         }
-        0x2A | 0x36 => {
-            kb.shift = pressed;
+        0x2A => {
+            kb.lshift = pressed;
+        }
+        0x36 => {
+            kb.rshift = pressed;
         }
         0x3A if pressed => {
             kb.caps_lock = !kb.caps_lock;
@@ -149,12 +166,12 @@ pub fn on_irq1() {
             if base != 0 {
                 let is_letter = base.is_ascii_lowercase();
                 let upper = if is_letter {
-                    kb.shift ^ kb.caps_lock
+                    kb.shift() ^ kb.caps_lock
                 } else {
-                    kb.shift
+                    kb.shift()
                 };
                 let ch = if upper { US_SHIFT[idx as usize] } else { base };
-                if kb.ctrl && pressed && (ch == b'c' || ch == b'C') {
+                if kb.ctrl() && pressed && (ch == b'c' || ch == b'C') {
                     crate::task::request_interrupt();
                     return;
                 }
@@ -238,9 +255,7 @@ pub fn read_stdin_blocking(buf: &mut [u8]) -> usize {
         if read > 0 {
             return read;
         }
-        unsafe {
-            asm!("sti; hlt; cli", options(nomem, nostack));
-        }
+        crate::task::sleep_current(10);
     }
 }
 
