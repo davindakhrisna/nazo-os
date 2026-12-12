@@ -9,6 +9,85 @@ const ETHERTYPE_IPV4: u16 = 0x0800;
 const IP_PROTO_ICMP: u8 = 1;
 const IP_PROTO_UDP: u8 = 17;
 
+#[derive(Clone, Copy)]
+struct ArpEntry {
+    ip: [u8; 4],
+    mac: [u8; 6],
+    valid: bool,
+}
+
+impl ArpEntry {
+    const fn empty() -> Self {
+        Self {
+            ip: [0; 4],
+            mac: [0; 6],
+            valid: false,
+        }
+    }
+}
+
+static ARP_CACHE: crate::mem::SpinLock<[ArpEntry; 8]> =
+    crate::mem::SpinLock::new([ArpEntry::empty(); 8]);
+
+fn arp_insert(ip: [u8; 4], mac: [u8; 6]) {
+    let mut cache = ARP_CACHE.lock();
+    for entry in cache.iter_mut() {
+        if entry.valid && entry.ip == ip {
+            entry.mac = mac;
+            return;
+        }
+    }
+    for entry in cache.iter_mut() {
+        if !entry.valid {
+            *entry = ArpEntry {
+                ip,
+                mac,
+                valid: true,
+            };
+            return;
+        }
+    }
+    cache[0] = ArpEntry {
+        ip,
+        mac,
+        valid: true,
+    };
+}
+
+#[allow(dead_code)]
+pub fn arp_lookup(ip: [u8; 4]) -> Option<[u8; 6]> {
+    let cache = ARP_CACHE.lock();
+    cache
+        .iter()
+        .find(|entry| entry.valid && entry.ip == ip)
+        .map(|entry| entry.mac)
+}
+
+fn udp_checksum_ok(src_ip: [u8; 4], dst_ip: [u8; 4], udp: &[u8]) -> bool {
+    if u16::from_be_bytes([udp[6], udp[7]]) == 0 {
+        return true;
+    }
+    let mut sum: u32 = 0;
+    sum += u16::from_be_bytes([src_ip[0], src_ip[1]]) as u32;
+    sum += u16::from_be_bytes([src_ip[2], src_ip[3]]) as u32;
+    sum += u16::from_be_bytes([dst_ip[0], dst_ip[1]]) as u32;
+    sum += u16::from_be_bytes([dst_ip[2], dst_ip[3]]) as u32;
+    sum += IP_PROTO_UDP as u32;
+    sum += udp.len() as u32;
+    let mut i = 0;
+    while i + 1 < udp.len() {
+        sum += u16::from_be_bytes([udp[i], udp[i + 1]]) as u32;
+        i += 2;
+    }
+    if i < udp.len() {
+        sum += (udp[i] as u32) << 8;
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16) == 0
+}
+
 fn checksum(data: &[u8]) -> u16 {
     let mut sum: u32 = 0;
     let mut i = 0;
@@ -92,6 +171,9 @@ pub(super) fn handle_packet(net: &mut NetState, pkt: &[u8]) {
                 "net: rx ARP op={} from {}.{}.{}.{}",
                 op, sender_ip[0], sender_ip[1], sender_ip[2], sender_ip[3]
             );
+            if op == 1 || op == 2 {
+                arp_insert(sender_ip, sender_mac);
+            }
             if op == 1 && target_ip == OUR_IP {
                 let mut arp = [0u8; 28];
                 arp[0..2].copy_from_slice(&1u16.to_be_bytes());
@@ -111,6 +193,9 @@ pub(super) fn handle_packet(net: &mut NetState, pkt: &[u8]) {
             if ihl < 20 || payload.len() < ihl {
                 return;
             }
+            if checksum(&payload[..ihl]) != 0 {
+                return;
+            }
             let total_len = u16::from_be_bytes([payload[2], payload[3]]) as usize;
             if total_len < ihl || total_len > payload.len() {
                 return;
@@ -124,7 +209,11 @@ pub(super) fn handle_packet(net: &mut NetState, pkt: &[u8]) {
                 let sport = u16::from_be_bytes([l4[0], l4[1]]);
                 let dport = u16::from_be_bytes([l4[2], l4[3]]);
                 let udp_len = u16::from_be_bytes([l4[4], l4[5]]) as usize;
-                if dport == 7 && udp_len >= 8 && udp_len <= l4.len() {
+                if dport == 7
+                    && udp_len >= 8
+                    && udp_len <= l4.len()
+                    && udp_checksum_ok(src_ip, dst_ip, &l4[..udp_len])
+                {
                     let payload = &l4[8..udp_len];
                     if payload.len() <= 1472 {
                         let mut udp = [0u8; 1480];
@@ -133,13 +222,14 @@ pub(super) fn handle_packet(net: &mut NetState, pkt: &[u8]) {
                         udp[2..4].copy_from_slice(&sport.to_be_bytes());
                         udp[4..6].copy_from_slice(&((len + 8) as u16).to_be_bytes());
                         udp[8..8 + len].copy_from_slice(payload);
-                        send_ipv4_locked(net, src_mac, src_ip, IP_PROTO_UDP, &udp[..8 + len]);
+                        let mac = arp_lookup(src_ip).unwrap_or(src_mac);
+                        send_ipv4_locked(net, mac, src_ip, IP_PROTO_UDP, &udp[..8 + len]);
                         println!("net: UDP echo balas {} byte", len);
                     }
                 }
             }
 
-            if proto == IP_PROTO_ICMP && l4.len() >= 8 {
+            if proto == IP_PROTO_ICMP && l4.len() >= 8 && checksum(l4) == 0 {
                 let icmp_type = l4[0];
                 let seq = u16::from_be_bytes([l4[6], l4[7]]);
                 if icmp_type == 0 {
@@ -148,7 +238,7 @@ pub(super) fn handle_packet(net: &mut NetState, pkt: &[u8]) {
                         src_ip[0], src_ip[1], src_ip[2], src_ip[3], seq
                     );
                 } else if icmp_type == 8 && dst_ip == OUR_IP {
-                    let mut reply = [0u8; 1472];
+                    let mut reply = [0u8; 1480];
                     let rlen = l4.len().min(reply.len());
                     reply[..rlen].copy_from_slice(&l4[..rlen]);
                     reply[0] = 0; // Echo Reply
@@ -156,7 +246,8 @@ pub(super) fn handle_packet(net: &mut NetState, pkt: &[u8]) {
                     reply[3] = 0;
                     let csum = checksum(&reply[..rlen]);
                     reply[2..4].copy_from_slice(&csum.to_be_bytes());
-                    send_ipv4_locked(net, src_mac, src_ip, IP_PROTO_ICMP, &reply[..rlen]);
+                    let mac = arp_lookup(src_ip).unwrap_or(src_mac);
+                    send_ipv4_locked(net, mac, src_ip, IP_PROTO_ICMP, &reply[..rlen]);
                 }
             }
         }
