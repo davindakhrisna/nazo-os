@@ -192,7 +192,25 @@ pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared:
     }
     crate::task::set_pml4(crate::task::current_id(), space.pml4_phys);
     crate::task::reset_for_exec(crate::task::current_id());
+    unsafe {
+        core::arch::asm!("fninit", options(nomem, nostack));
+    }
 
+    frame.rax = 0;
+    frame.rbx = 0;
+    frame.rcx = 0;
+    frame.rdx = 0;
+    frame.rsi = 0;
+    frame.rdi = 0;
+    frame.rbp = 0;
+    frame.r8 = 0;
+    frame.r9 = 0;
+    frame.r10 = 0;
+    frame.r11 = 0;
+    frame.r12 = 0;
+    frame.r13 = 0;
+    frame.r14 = 0;
+    frame.r15 = 0;
     frame.rip = image.entry;
     frame.rsp = image.stack_top;
     old.destroy();

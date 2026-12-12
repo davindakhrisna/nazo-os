@@ -7,7 +7,9 @@ pub(super) fn sys_ps(ptr: u64, max: u64, cs: u64) -> u64 {
         return errno(Errno::InvalidArgument);
     }
     let words = (max as usize) * 3;
-    if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, (words * 8) as u64, true) {
+    if ptr & 0x7 != 0
+        || (cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, (words * 8) as u64, true))
+    {
         return errno(Errno::InvalidArgument);
     }
     let out = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u64, words) };
@@ -15,7 +17,7 @@ pub(super) fn sys_ps(ptr: u64, max: u64, cs: u64) -> u64 {
 }
 
 pub(super) fn sys_meminfo(ptr: u64, cs: u64) -> u64 {
-    if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, 24, true) {
+    if ptr & 0x7 != 0 || (cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, 24, true)) {
         return errno(Errno::InvalidArgument);
     }
     let (total, used, free) = crate::mem::usage_kib();
@@ -27,7 +29,7 @@ pub(super) fn sys_meminfo(ptr: u64, cs: u64) -> u64 {
 }
 
 pub(super) fn sys_netinfo(ptr: u64, cs: u64) -> u64 {
-    if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, 32, true) {
+    if ptr & 0x7 != 0 || (cs & 0x3 == 0x3 && !crate::mem::user_range_ok(ptr, 32, true)) {
         return errno(Errno::InvalidArgument);
     }
     let out = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u64, 4) };
