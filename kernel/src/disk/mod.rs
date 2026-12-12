@@ -16,9 +16,14 @@ const PCI_CONFIG_DATA: u16 = 0xCFC;
 static PARTITIONS: SpinLock<[Option<PartitionEntry>; 4]> = SpinLock::new([None; 4]);
 
 pub fn use_data_drive() -> bool {
-    ata::DRIVE_SEL.store(0x50, Ordering::Relaxed);
+    let prev = ata::DRIVE_SEL.swap(0x50, Ordering::Relaxed);
     let mut probe = [0u8; 512];
-    read_sector(0, &mut probe).is_ok()
+    if read_sector(0, &mut probe).is_ok() {
+        true
+    } else {
+        ata::DRIVE_SEL.store(prev, Ordering::Relaxed);
+        false
+    }
 }
 
 pub fn on_irq14() {

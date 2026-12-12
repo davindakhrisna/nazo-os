@@ -18,6 +18,7 @@ const ATA_CMD_READ_SECTORS_EXT: u8 = 0x24;
 const ATA_CMD_WRITE_SECTORS_EXT: u8 = 0x34;
 const ATA_CMD_CACHE_FLUSH_EXT: u8 = 0xEA;
 const ATA_SR_BSY: u8 = 0x80;
+const ATA_SR_DF: u8 = 0x20;
 const ATA_SR_DRQ: u8 = 0x08;
 const ATA_SR_ERR: u8 = 0x01;
 
@@ -73,11 +74,35 @@ unsafe fn wait_idle() -> Result<(), DiskError> {
         if status == 0xFF || status == 0x00 {
             return Err(DiskError::NoDrive);
         }
-        if (status & ATA_SR_ERR) != 0 {
-            return Err(DiskError::IoError);
-        }
         if (status & ATA_SR_BSY) == 0 {
+            if (status & (ATA_SR_ERR | ATA_SR_DF)) != 0 {
+                return Err(DiskError::IoError);
+            }
             return Ok(());
+        }
+        core::hint::spin_loop();
+    }
+}
+
+unsafe fn wait_drq() -> Result<(), DiskError> {
+    let start = crate::acpi::timer_read();
+    let mut spins: u32 = 0;
+    loop {
+        spins = spins.saturating_add(1);
+        if wait_expired(start, WAIT_DRQ_US, spins, WAIT_DRQ_SPINS) {
+            return Err(DiskError::Timeout);
+        }
+        let st = unsafe { inb(ATA_STATUS_CMD) };
+        if st == 0xFF || st == 0x00 {
+            return Err(DiskError::NoDrive);
+        }
+        if (st & ATA_SR_BSY) == 0 {
+            if (st & (ATA_SR_ERR | ATA_SR_DF)) != 0 {
+                return Err(DiskError::IoError);
+            }
+            if (st & ATA_SR_DRQ) != 0 {
+                return Ok(());
+            }
         }
         core::hint::spin_loop();
     }
@@ -125,26 +150,7 @@ impl BlockDevice for AtaPio {
             outb(ATA_STATUS_CMD, ATA_CMD_READ_SECTORS_EXT);
 
             for s in 0..count as usize {
-                let start = crate::acpi::timer_read();
-                let mut spins: u32 = 0;
-                let mut ready = false;
-                loop {
-                    spins = spins.saturating_add(1);
-                    if wait_expired(start, WAIT_DRQ_US, spins, WAIT_DRQ_SPINS) {
-                        break;
-                    }
-                    let st = inb(ATA_STATUS_CMD);
-                    if (st & ATA_SR_ERR) != 0 {
-                        return Err(DiskError::IoError);
-                    }
-                    if (st & ATA_SR_BSY) == 0 && (st & ATA_SR_DRQ) != 0 {
-                        ready = true;
-                        break;
-                    }
-                }
-                if !ready {
-                    return Err(DiskError::Timeout);
-                }
+                wait_drq()?;
                 let off = s * 512;
                 for i in 0..256 {
                     let word = inw(ATA_DATA);
@@ -182,32 +188,14 @@ impl BlockDevice for AtaPio {
             outb(ATA_STATUS_CMD, ATA_CMD_WRITE_SECTORS_EXT);
 
             for s in 0..count as usize {
-                let start = crate::acpi::timer_read();
-                let mut spins: u32 = 0;
-                let mut ready = false;
-                loop {
-                    spins = spins.saturating_add(1);
-                    if wait_expired(start, WAIT_DRQ_US, spins, WAIT_DRQ_SPINS) {
-                        break;
-                    }
-                    let st = inb(ATA_STATUS_CMD);
-                    if (st & ATA_SR_ERR) != 0 {
-                        return Err(DiskError::IoError);
-                    }
-                    if (st & ATA_SR_BSY) == 0 && (st & ATA_SR_DRQ) != 0 {
-                        ready = true;
-                        break;
-                    }
-                }
-                if !ready {
-                    return Err(DiskError::Timeout);
-                }
+                wait_drq()?;
                 let off = s * 512;
                 for i in 0..256 {
                     let word = u16::from_le_bytes([buf[off + i * 2], buf[off + i * 2 + 1]]);
                     outw(ATA_DATA, word);
                 }
             }
+            wait_idle()?;
             Ok(())
         }
     }
@@ -227,10 +215,13 @@ impl BlockDevice for AtaPio {
                     return Err(DiskError::Timeout);
                 }
                 let st = inb(ATA_STATUS_CMD);
-                if (st & ATA_SR_ERR) != 0 {
-                    return Err(DiskError::IoError);
+                if st == 0xFF || st == 0x00 {
+                    return Err(DiskError::NoDrive);
                 }
                 if (st & ATA_SR_BSY) == 0 {
+                    if (st & (ATA_SR_ERR | ATA_SR_DF)) != 0 {
+                        return Err(DiskError::IoError);
+                    }
                     return Ok(());
                 }
             }
