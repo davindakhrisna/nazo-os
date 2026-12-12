@@ -19,7 +19,10 @@ impl Console {
     }
 
     fn write_line(&mut self, x: u64, y: u64, words: &[u64]) {
-        if y >= self.height || x + words.len() as u64 * 8 > self.pitch {
+        let byte_end = x
+            .saturating_mul(4)
+            .saturating_add((words.len() as u64).saturating_mul(8));
+        if y >= self.height || byte_end > self.pitch {
             return;
         }
         let base = self.addr + y * self.pitch + x * 4;

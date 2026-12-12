@@ -106,6 +106,7 @@ pub fn init() {
     let before = with_console(|screen| screen.count_pixels()).unwrap_or(0);
     put_byte(b'#');
     let after = with_console(|screen| screen.count_pixels()).unwrap_or(0);
+    write_bytes(b"\x08 \x08");
 
     crate::println!("fb: uji ANSI 2J {} -> {} piksel", probe, cleared);
     crate::println!(
@@ -129,7 +130,10 @@ pub fn init() {
 }
 
 pub fn clear() {
-    with_console(|screen| screen.clear_screen());
+    with_console(|screen| {
+        screen.clear_screen();
+        screen.flush();
+    });
 }
 
 pub fn put_byte(byte: u8) {
