@@ -7,8 +7,8 @@ use crate::println;
 
 use node::{DATA_MAX, NAME_MAX, NODE_MAX, NODES, Node, ROOT_READY, ensure_root, reset_nodes};
 pub use node::{
-    child_name, create, is_file, node_generation, node_len, read_node, resolve_id, truncate,
-    unlink, write_node,
+    child_name, create, is_dir, is_file, node_generation, node_len, read_node, resolve_id,
+    truncate, unlink, write_node,
 };
 use paths::{matches, resolve_locked};
 
@@ -151,23 +151,41 @@ pub fn sync() -> Result<(), shared::Errno> {
     Ok(())
 }
 
-fn find_locked(path: &str) -> Option<&'static [u8]> {
-    ensure_root();
-    if let Some(id) = resolve_locked(path) {
-        let entry: &'static Node = node::node(id)?;
-        if !entry.dir {
-            return Some(&entry.data[..entry.len]);
-        }
-    }
+pub fn find_boot(path: &str) -> Option<&'static [u8]> {
     boot::modules()
         .iter()
         .find(|module| matches(module.path, path))
         .map(|module| module.data)
 }
 
-pub fn find(path: &str) -> Option<&'static [u8]> {
+fn find_locked(path: &str) -> Option<&[u8]> {
+    ensure_root();
+    if let Some(id) = resolve_locked(path) {
+        let entry: &Node = node::node(id)?;
+        if entry.used && !entry.dir {
+            return Some(&entry.data[..entry.len]);
+        }
+    }
+    find_boot(path)
+}
+
+pub fn with_file<R>(path: &str, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
     let _guard = FS_LOCK.lock();
-    find_locked(path)
+    let data = find_locked(path)?;
+    Some(f(data))
+}
+
+pub fn stat(path: &str) -> Option<(usize, bool)> {
+    let _guard = FS_LOCK.lock();
+    ensure_root();
+    if let Some(id) = resolve_locked(path) {
+        let entry = node::node(id)?;
+        if entry.used {
+            let size = if entry.dir { 0 } else { entry.len };
+            return Some((size, entry.dir));
+        }
+    }
+    find_boot(path).map(|data| (data.len(), false))
 }
 
 pub fn read(path: &str, offset: usize, buf: &mut [u8]) -> Option<usize> {
@@ -192,7 +210,7 @@ pub fn init() {
 
     let mut magic = [0u8; 4];
     let read_back = read("/init", 0, &mut magic).unwrap_or(0);
-    let missing = find("/tidak-ada").is_none();
+    let missing = with_file("/tidak-ada", |_| ()).is_none();
     println!(
         "fs: {} berkas, {} byte, baca /init {} byte {:02x?}, berkas hilang {}",
         count,
