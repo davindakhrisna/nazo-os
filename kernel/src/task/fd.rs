@@ -19,9 +19,20 @@ pub fn fd_open(data: &'static [u8]) -> Result<u64, Errno> {
     Err(Errno::OutOfMemory)
 }
 
+pub fn fd_is_open(fd: u64) -> bool {
+    let index = fd as usize;
+    if index >= MAX_FDS {
+        return false;
+    }
+    unsafe {
+        let tasks = core::ptr::addr_of!(TASKS);
+        (*tasks)[CURRENT_TASK].fds[index].used
+    }
+}
+
 pub fn fd_read(fd: u64, buf: &mut [u8]) -> Result<usize, Errno> {
     let index = fd as usize;
-    if !(3..MAX_FDS).contains(&index) {
+    if index >= MAX_FDS {
         return Err(Errno::BadFileDescriptor);
     }
     unsafe {
@@ -41,7 +52,7 @@ pub fn fd_read(fd: u64, buf: &mut [u8]) -> Result<usize, Errno> {
                 };
                 Ok(take)
             }
-            FdKind::Pipe { pipe, read: true } => Ok(crate::pipe::read(pipe, buf)),
+            FdKind::Pipe { pipe, read: true } => crate::pipe::read(pipe, buf),
             FdKind::Node {
                 node,
                 offset,
@@ -159,7 +170,7 @@ pub fn fd_seek(fd: u64, offset: u64) -> Result<u64, Errno> {
 
 pub fn fd_write(fd: u64, data: &[u8]) -> Result<usize, Errno> {
     let index = fd as usize;
-    if !(3..MAX_FDS).contains(&index) {
+    if index >= MAX_FDS {
         return Err(Errno::BadFileDescriptor);
     }
     unsafe {
@@ -169,7 +180,7 @@ pub fn fd_write(fd: u64, data: &[u8]) -> Result<usize, Errno> {
             return Err(Errno::BadFileDescriptor);
         }
         match entry.kind {
-            FdKind::Pipe { pipe, read: false } => Ok(crate::pipe::write(pipe, data)),
+            FdKind::Pipe { pipe, read: false } => crate::pipe::write(pipe, data),
             FdKind::Node {
                 node,
                 offset,

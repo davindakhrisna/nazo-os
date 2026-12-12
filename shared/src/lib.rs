@@ -53,6 +53,8 @@ pub enum Errno {
     BadFileDescriptor = -5,
     PermissionDenied = -6,
     NoSpace = -7,
+    WouldBlock = -8,
+    BrokenPipe = -9,
 }
 
 pub type SysResult = Result<u64, Errno>;

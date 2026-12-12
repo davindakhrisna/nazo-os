@@ -172,7 +172,7 @@ static INTERRUPT_PENDING: AtomicBool = AtomicBool::new(false);
 
 const IF_FLAG: u64 = 1 << 9;
 
-fn irq_save() -> u64 {
+pub fn irq_save() -> u64 {
     let flags: u64;
     unsafe {
         asm!("pushfq; pop {}", out(reg) flags, options(nomem, preserves_flags));
@@ -181,7 +181,7 @@ fn irq_save() -> u64 {
     flags
 }
 
-fn irq_restore(flags: u64) {
+pub fn irq_restore(flags: u64) {
     if flags & IF_FLAG != 0 {
         unsafe {
             asm!("sti", options(nomem, nostack));
