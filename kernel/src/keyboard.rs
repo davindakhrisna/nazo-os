@@ -258,13 +258,3 @@ pub fn read_stdin_blocking(buf: &mut [u8]) -> usize {
         crate::task::sleep_current(10);
     }
 }
-
-pub fn inject(bytes: &[u8]) {
-    let mut keyboard = KEYBOARD.lock();
-    for byte in bytes {
-        keyboard.push(KeyEvent {
-            code: KeyCode::Char(*byte),
-            pressed: true,
-        });
-    }
-}
