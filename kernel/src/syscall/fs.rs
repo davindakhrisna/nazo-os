@@ -45,7 +45,7 @@ pub(super) fn sys_open(ptr: u64, len: u64, flags: u64, cs: u64) -> u64 {
             Err(err) => errno(err),
         };
     }
-    let Some(data) = crate::fs::find(path) else {
+    let Some(data) = crate::fs::find_boot(path) else {
         return errno(Errno::NotFound);
     };
     match crate::task::fd_open(data) {
@@ -98,13 +98,13 @@ pub(super) fn sys_stat(ptr: u64, len: u64, out: u64, cs: u64) -> u64 {
     if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(out, 16, true) {
         return errno(Errno::InvalidArgument);
     }
-    let Some(data) = crate::fs::find(path.as_str()) else {
+    let Some((size, is_dir)) = crate::fs::stat(path.as_str()) else {
         return errno(Errno::NotFound);
     };
     unsafe {
         let slot = out as *mut u64;
-        core::ptr::write_unaligned(slot, data.len() as u64);
-        core::ptr::write_unaligned(slot.add(1), 0);
+        core::ptr::write_unaligned(slot, size as u64);
+        core::ptr::write_unaligned(slot.add(1), u64::from(is_dir));
     }
     0
 }
@@ -133,9 +133,15 @@ pub(super) fn sys_readdir(ptr: u64, len: u64, index: u64, cs: u64) -> u64 {
     let Ok(path) = core::str::from_utf8(&path[..path_len]) else {
         return errno(Errno::InvalidArgument);
     };
+    if path.is_empty() {
+        return errno(Errno::InvalidArgument);
+    }
     let Some(dir) = crate::fs::resolve_id(path) else {
         return errno(Errno::NotFound);
     };
+    if !crate::fs::is_dir(dir) {
+        return errno(Errno::InvalidArgument);
+    }
 
     let mut name = [0u8; 256];
     let Some((name_len, is_dir)) = crate::fs::child_name(dir, index as usize, &mut name) else {

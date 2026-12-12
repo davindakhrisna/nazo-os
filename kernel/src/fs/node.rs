@@ -144,12 +144,35 @@ pub fn child_name(dir: usize, index: usize, out: &mut [u8]) -> Option<(usize, bo
         }
         seen += 1;
     }
+    if dir == 0 {
+        for module in crate::boot::modules() {
+            let name = module.path.rsplit('/').next().unwrap_or(module.path);
+            if name.is_empty() || super::paths::find_child(0, name).is_some() {
+                continue;
+            }
+            if seen == index {
+                let len = name.len().min(out.len());
+                out[..len].copy_from_slice(&name.as_bytes()[..len]);
+                return Some((len, false));
+            }
+            seen += 1;
+        }
+    }
     None
 }
 
 pub fn is_file(id: usize) -> bool {
     let _guard = FS_LOCK.lock();
-    node(id).map(|entry| !entry.dir).unwrap_or(false)
+    node(id)
+        .map(|entry| entry.used && !entry.dir)
+        .unwrap_or(false)
+}
+
+pub fn is_dir(id: usize) -> bool {
+    let _guard = FS_LOCK.lock();
+    node(id)
+        .map(|entry| entry.used && entry.dir)
+        .unwrap_or(false)
 }
 
 pub fn truncate(id: usize) -> bool {
@@ -157,7 +180,7 @@ pub fn truncate(id: usize) -> bool {
     let Some(entry) = node(id) else {
         return false;
     };
-    if entry.dir {
+    if !entry.used || entry.dir {
         return false;
     }
     entry.len = 0;
@@ -166,18 +189,23 @@ pub fn truncate(id: usize) -> bool {
 
 pub fn node_generation(id: usize) -> Option<u32> {
     let _guard = FS_LOCK.lock();
-    node(id).map(|entry| entry.generation)
+    node(id)
+        .filter(|entry| entry.used)
+        .map(|entry| entry.generation)
 }
 
 pub fn node_len(id: usize) -> usize {
     let _guard = FS_LOCK.lock();
-    node(id).map(|entry| entry.len).unwrap_or(0)
+    node(id)
+        .filter(|entry| entry.used)
+        .map(|entry| entry.len)
+        .unwrap_or(0)
 }
 
 pub fn read_node(id: usize, offset: usize, buf: &mut [u8]) -> Option<usize> {
     let _guard = FS_LOCK.lock();
     let entry = node(id)?;
-    if entry.dir || offset > entry.len {
+    if !entry.used || entry.dir || offset > entry.len {
         return None;
     }
     let end = offset.saturating_add(buf.len()).min(entry.len);
@@ -188,7 +216,7 @@ pub fn read_node(id: usize, offset: usize, buf: &mut [u8]) -> Option<usize> {
 pub fn write_node(id: usize, offset: usize, data: &[u8]) -> Option<usize> {
     let _guard = FS_LOCK.lock();
     let entry = node(id)?;
-    if entry.dir || offset > DATA_MAX {
+    if !entry.used || entry.dir || offset > DATA_MAX {
         return None;
     }
     if data.is_empty() {

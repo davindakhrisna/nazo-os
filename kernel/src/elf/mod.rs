@@ -84,13 +84,14 @@ pub struct LoadedImage {
 }
 
 pub fn spawn(path: &str, args: &str) -> Result<usize, shared::Errno> {
-    let Some(data) = crate::fs::find(path) else {
-        return Err(shared::Errno::NotFound);
-    };
     let Some(mut space) = AddressSpace::new_user() else {
         return Err(shared::Errno::OutOfMemory);
     };
-    let image = match load(data, &mut space) {
+    let Some(load_res) = crate::fs::with_file(path, |data| load(data, &mut space)) else {
+        space.destroy();
+        return Err(shared::Errno::NotFound);
+    };
+    let image = match load_res {
         Ok(image) => image,
         Err(_) => {
             space.destroy();
@@ -110,16 +111,17 @@ pub fn spawn(path: &str, args: &str) -> Result<usize, shared::Errno> {
 pub fn init() {
     reloc::self_test_bounds();
     let base_free = crate::mem::frame_stats().free;
-    let Some(data) = crate::fs::find(PATH_INIT) else {
-        println!("elf: {} tidak ada di ramfs", PATH_INIT);
-        return;
-    };
     let Some(mut space) = AddressSpace::new_user() else {
         println!("elf: alokasi address space gagal");
         return;
     };
+    let Some(load_res) = crate::fs::with_file(PATH_INIT, |data| load(data, &mut space)) else {
+        space.destroy();
+        println!("elf: {} tidak ada di ramfs", PATH_INIT);
+        return;
+    };
 
-    let image = match load(data, &mut space) {
+    let image = match load_res {
         Ok(image) => image,
         Err(err) => {
             println!("elf: gagal memuat {}: {}", PATH_INIT, err);
@@ -172,13 +174,14 @@ pub fn init() {
 }
 
 pub fn exec(frame: &mut crate::syscall::Frame, path: &str) -> Result<(), shared::Errno> {
-    let Some(data) = crate::fs::find(path) else {
-        return Err(shared::Errno::NotFound);
-    };
     let Some(mut space) = AddressSpace::new_user() else {
         return Err(shared::Errno::OutOfMemory);
     };
-    let image = match load(data, &mut space) {
+    let Some(load_res) = crate::fs::with_file(path, |data| load(data, &mut space)) else {
+        space.destroy();
+        return Err(shared::Errno::NotFound);
+    };
+    let image = match load_res {
         Ok(image) => image,
         Err(_) => {
             space.destroy();

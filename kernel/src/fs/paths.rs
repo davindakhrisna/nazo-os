@@ -39,12 +39,15 @@ pub(super) fn resolve_locked(path: &str) -> Option<usize> {
 }
 
 pub(super) fn matches(stored: &str, wanted: &str) -> bool {
-    let wanted = wanted.strip_prefix("/bin").unwrap_or(wanted);
-    if stored == wanted {
+    let w = wanted
+        .strip_prefix("/bin/")
+        .unwrap_or_else(|| wanted.trim_start_matches('/'));
+    if w.is_empty() {
+        return false;
+    }
+    let s = stored.trim_start_matches('/');
+    if s == w {
         return true;
     }
-    match stored.strip_suffix(wanted) {
-        Some(rest) => wanted.starts_with('/') || rest.ends_with('/'),
-        None => false,
-    }
+    !w.contains('/') && s.rsplit('/').next() == Some(w)
 }
