@@ -1,6 +1,6 @@
 use shared::{
-    SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT, SYS_GETARGS, SYS_GETPID, SYS_KILL, SYS_LOG,
-    SYS_MEMINFO, SYS_MKDIR, SYS_NETINFO, SYS_OPEN, SYS_PIPE, SYS_POLL, SYS_PS, SYS_READ,
+    SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_DUP2, SYS_EXEC, SYS_EXIT, SYS_GETARGS, SYS_GETPID, SYS_KILL,
+    SYS_LOG, SYS_MEMINFO, SYS_MKDIR, SYS_NETINFO, SYS_OPEN, SYS_PIPE, SYS_POLL, SYS_PS, SYS_READ,
     SYS_READDIR, SYS_SEEK, SYS_SET_FG, SYS_SHUTDOWN, SYS_SLEEP, SYS_SPAWN, SYS_STAT, SYS_SYNC,
     SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE,
 };
@@ -62,6 +62,10 @@ pub fn seek(fd: u64, offset: u64) -> SysResult {
 
 pub fn dup(fd: u64) -> SysResult {
     syscall1(SYS_DUP, fd)
+}
+
+pub fn dup2(old_fd: u64, new_fd: u64) -> SysResult {
+    syscall2(SYS_DUP2, old_fd, new_fd)
 }
 
 pub fn stat(path: &str) -> Result<(u64, u64), Errno> {

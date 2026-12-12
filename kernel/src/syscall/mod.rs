@@ -1,10 +1,10 @@
 use core::arch::asm;
 
 use shared::{
-    Errno, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT, SYS_GETARGS, SYS_GETPID,
-    SYS_KILL, SYS_LOG, SYS_MEMINFO, SYS_MKDIR, SYS_NETINFO, SYS_OPEN, SYS_PIPE, SYS_POLL, SYS_PS,
-    SYS_READ, SYS_READDIR, SYS_SEEK, SYS_SET_FG, SYS_SHUTDOWN, SYS_SLEEP, SYS_SPAWN, SYS_STAT,
-    SYS_SYNC, SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE,
+    Errno, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_DUP2, SYS_EXEC, SYS_EXIT, SYS_GETARGS,
+    SYS_GETPID, SYS_KILL, SYS_LOG, SYS_MEMINFO, SYS_MKDIR, SYS_NETINFO, SYS_OPEN, SYS_PIPE,
+    SYS_POLL, SYS_PS, SYS_READ, SYS_READDIR, SYS_SEEK, SYS_SET_FG, SYS_SHUTDOWN, SYS_SLEEP,
+    SYS_SPAWN, SYS_STAT, SYS_SYNC, SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE,
 };
 
 mod fs;
@@ -116,6 +116,10 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
             Err(err) => errno(err),
         },
         SYS_DUP => match crate::task::fd_dup(frame.rdi) {
+            Ok(fd) => fd,
+            Err(err) => errno(err),
+        },
+        SYS_DUP2 => match crate::task::fd_dup2(frame.rdi, frame.rsi) {
             Ok(fd) => fd,
             Err(err) => errno(err),
         },

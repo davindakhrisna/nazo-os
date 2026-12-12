@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 #[path = "sh/builtin.rs"]
 mod builtin;
 #[path = "sh/exec.rs"]
@@ -8,9 +10,10 @@ mod exec;
 #[path = "sh/parser.rs"]
 mod parser;
 
-use builtin::execute_builtin;
-use exec::{ExecOutcome, execute_external};
-use parser::{LineBuffer, MAX_ARGS, parse_command};
+use alloc::string::String;
+use exec::{ExecOutcome, execute_pipeline, reap_jobs};
+use parser::{ChainOp, LineBuffer, parse_pipeline, split_chains};
+use user::history::History;
 
 user::entry!(main);
 
@@ -27,8 +30,22 @@ fn read_stdin_byte() -> Option<u8> {
     }
 }
 
-fn read_line(buf: &mut LineBuffer) -> Option<&str> {
+fn redraw_line(buf: &LineBuffer, prev_len: usize) {
+    user::print!("\r{}", PROMPT);
+    user::print!("{}", buf.as_str());
+    let extra = prev_len.saturating_sub(buf.len());
+    for _ in 0..extra {
+        user::print!(" ");
+    }
+    let back = extra + (buf.len() - buf.cursor());
+    for _ in 0..back {
+        user::print!("\x08");
+    }
+}
+
+fn read_line<'a>(buf: &'a mut LineBuffer, history: &mut History) -> Option<&'a str> {
     buf.clear();
+    history.reset_cursor();
 
     loop {
         let Some(byte) = read_stdin_byte() else {
@@ -39,23 +56,66 @@ fn read_line(buf: &mut LineBuffer) -> Option<&str> {
             };
         };
 
+        let prev_len = buf.len();
         match byte {
             b'\r' | b'\n' => {
                 user::println!();
                 return Some(buf.as_str());
             }
             0x08 | 0x7f => {
-                if buf.pop_byte() {
-                    user::print!("\x08 \x08");
+                if buf.backspace() {
+                    redraw_line(buf, prev_len);
                 }
+            }
+            user::KEY_DELETE => {
+                if buf.delete() {
+                    redraw_line(buf, prev_len);
+                }
+            }
+            user::KEY_LEFT => {
+                if buf.move_left() {
+                    redraw_line(buf, prev_len);
+                }
+            }
+            user::KEY_RIGHT => {
+                if buf.move_right() {
+                    redraw_line(buf, prev_len);
+                }
+            }
+            user::KEY_HOME => {
+                if buf.move_home() {
+                    redraw_line(buf, prev_len);
+                }
+            }
+            user::KEY_END => {
+                if buf.move_end() {
+                    redraw_line(buf, prev_len);
+                }
+            }
+            user::KEY_UP => {
+                if let Some(entry) = history.prev() {
+                    buf.set_str(entry);
+                    redraw_line(buf, prev_len);
+                }
+            }
+            user::KEY_DOWN => {
+                match history.forward() {
+                    Some(entry) => buf.set_str(entry),
+                    None => buf.clear(),
+                }
+                redraw_line(buf, prev_len);
             }
             byte => {
                 if buf.is_full() {
                     user::print!("\x07");
-                } else if buf.push_byte(byte) {
-                    let single = [byte];
-                    if let Ok(ch) = core::str::from_utf8(&single) {
-                        user::print!("{}", ch);
+                } else if buf.insert_byte(byte) {
+                    if buf.cursor() == buf.len() {
+                        let single = [byte];
+                        if let Ok(ch) = core::str::from_utf8(&single) {
+                            user::print!("{}", ch);
+                        }
+                    } else {
+                        redraw_line(buf, prev_len);
                     }
                 }
             }
@@ -68,46 +128,70 @@ fn run_line(
     cwd: &mut user::path::Cwd,
     jobs: &mut [usize; 8],
     job_count: &mut usize,
-) -> ExecOutcome {
-    let trimmed = line.trim_end();
-    let (line, background) = match trimmed.strip_suffix('&') {
-        Some(rest) => (rest.trim_end(), true),
-        None => (trimmed, false),
+    last_status: &mut u64,
+) -> Option<u64> {
+    let chains = match split_chains(line) {
+        Ok(c) => c,
+        Err(msg) => {
+            user::eprint!("sh: {}\n", msg);
+            *last_status = 1;
+            return None;
+        }
     };
-    let Some(cmd) = parse_command(line) else {
-        return ExecOutcome::Continue;
-    };
-    if cmd.arg_overflow {
-        user::eprint!("sh: argumen lebih dari {} diabaikan\n", MAX_ARGS);
-    }
 
-    if let Some(outcome) = execute_builtin(&cmd, cwd, jobs, job_count) {
-        return outcome;
+    for (op, seg) in chains {
+        let should_run = match op {
+            ChainOp::Always => true,
+            ChainOp::And => *last_status == 0,
+            ChainOp::Or => *last_status != 0,
+        };
+        if !should_run {
+            continue;
+        }
+        let pipeline = match parse_pipeline(seg, *last_status, cwd.pwd()) {
+            Ok(Some(p)) => p,
+            Ok(None) => continue,
+            Err(msg) => {
+                user::eprint!("sh: {}\n", msg);
+                *last_status = 1;
+                continue;
+            }
+        };
+        match execute_pipeline(&pipeline, cwd, jobs, job_count) {
+            ExecOutcome::Continue(code) => *last_status = code,
+            ExecOutcome::Exit(code) => return Some(code),
+        }
     }
-
-    execute_external(&cmd, background, jobs, job_count)
+    None
 }
 
-fn main() {
+fn main() -> u64 {
     user::println!("nazo-os shell (sh) v{}", env!("CARGO_PKG_VERSION"));
     user::println!("Ketik 'help' untuk daftar perintah.");
 
     let mut cwd = user::path::Cwd::new();
     let mut line_buf = LineBuffer::new();
+    let mut history = History::new();
     let mut jobs = [0usize; 8];
     let mut job_count = 0usize;
-    loop {
-        user::print!("{}", PROMPT);
-        let Some(line) = read_line(&mut line_buf) else {
-            user::println!();
-            user::println!(
-                "sh: stdin belum tersedia (menunggu SYS_READ di kernel/system library)."
-            );
-            break;
-        };
+    let mut last_status = 0u64;
 
-        if let ExecOutcome::Exit(code) = run_line(line, &mut cwd, &mut jobs, &mut job_count) {
-            user::exit(code);
+    loop {
+        reap_jobs(&mut jobs, &mut job_count);
+        user::print!("{}", PROMPT);
+        let Some(line) = read_line(&mut line_buf, &mut history) else {
+            return last_status;
+        };
+        let owned = String::from(line);
+        history.push(&owned);
+        if let Some(code) = run_line(
+            &owned,
+            &mut cwd,
+            &mut jobs,
+            &mut job_count,
+            &mut last_status,
+        ) {
+            return code;
         }
     }
 }
