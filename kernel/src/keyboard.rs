@@ -1,7 +1,6 @@
 use crate::console::inb;
 use crate::mem::SpinLock;
 use crate::println;
-use core::arch::asm;
 
 const RING_CAP: usize = 64;
 
@@ -35,7 +34,8 @@ struct KeyboardState {
     ring: [Option<KeyEvent>; RING_CAP],
     head: usize,
     tail: usize,
-    shift: bool,
+    lshift: bool,
+    rshift: bool,
     caps_lock: bool,
     ctrl: bool,
     extended: bool,
@@ -47,11 +47,16 @@ impl KeyboardState {
             ring: [None; RING_CAP],
             head: 0,
             tail: 0,
-            shift: false,
+            lshift: false,
+            rshift: false,
             caps_lock: false,
             ctrl: false,
             extended: false,
         }
+    }
+
+    fn shifted(&self) -> bool {
+        self.lshift || self.rshift
     }
 
     fn push(&mut self, ev: KeyEvent) {
@@ -103,68 +108,87 @@ pub fn on_irq1() {
 
     let pressed = (scancode & 0x80) == 0;
     let make = scancode & 0x7F;
+    let mut pushed = false;
 
     if kb.extended {
         kb.extended = false;
-        let code = match make {
-            0x1D => Some(KeyCode::RightCtrl),
-            0x47 => Some(KeyCode::Home),
-            0x48 => Some(KeyCode::ArrowUp),
-            0x49 => Some(KeyCode::PageUp),
-            0x4B => Some(KeyCode::ArrowLeft),
-            0x4D => Some(KeyCode::ArrowRight),
-            0x4F => Some(KeyCode::End),
-            0x50 => Some(KeyCode::ArrowDown),
-            0x51 => Some(KeyCode::PageDown),
-            0x52 => Some(KeyCode::Insert),
-            0x53 => Some(KeyCode::Delete),
-            _ => None,
-        };
-        if let Some(code) = code {
-            kb.push(KeyEvent { code, pressed });
-        }
-        return;
-    }
-
-    match make {
-        0x1D => {
+        if make == 0x1D {
+            // RightCtrl: modifier murni, tidak masuk ring stdin.
             kb.ctrl = pressed;
-        }
-        0x2A | 0x36 => {
-            kb.shift = pressed;
-        }
-        0x3A if pressed => {
-            kb.caps_lock = !kb.caps_lock;
-        }
-        0x0E => kb.push(KeyEvent {
-            code: KeyCode::Backspace,
-            pressed,
-        }),
-        0x1C => kb.push(KeyEvent {
-            code: KeyCode::Enter,
-            pressed,
-        }),
-        idx if (idx as usize) < US_NORMAL.len() => {
-            let base = US_NORMAL[idx as usize];
-            if base != 0 {
-                let is_letter = base.is_ascii_lowercase();
-                let upper = if is_letter {
-                    kb.shift ^ kb.caps_lock
-                } else {
-                    kb.shift
-                };
-                let ch = if upper { US_SHIFT[idx as usize] } else { base };
-                if kb.ctrl && pressed && (ch == b'c' || ch == b'C') {
-                    crate::task::request_interrupt();
-                    return;
-                }
-                kb.push(KeyEvent {
-                    code: KeyCode::Char(ch),
-                    pressed,
-                });
+        } else {
+            let code = match make {
+                0x47 => Some(KeyCode::Home),
+                0x48 => Some(KeyCode::ArrowUp),
+                0x49 => Some(KeyCode::PageUp),
+                0x4B => Some(KeyCode::ArrowLeft),
+                0x4D => Some(KeyCode::ArrowRight),
+                0x4F => Some(KeyCode::End),
+                0x50 => Some(KeyCode::ArrowDown),
+                0x51 => Some(KeyCode::PageDown),
+                0x52 => Some(KeyCode::Insert),
+                0x53 => Some(KeyCode::Delete),
+                _ => None,
+            };
+            if let Some(code) = code {
+                kb.push(KeyEvent { code, pressed });
+                pushed = true;
             }
         }
-        _ => {}
+    } else {
+        match make {
+            0x1D => {
+                kb.ctrl = pressed;
+            }
+            0x2A => {
+                kb.lshift = pressed;
+            }
+            0x36 => {
+                kb.rshift = pressed;
+            }
+            0x3A if pressed => {
+                kb.caps_lock = !kb.caps_lock;
+            }
+            0x0E => {
+                kb.push(KeyEvent {
+                    code: KeyCode::Backspace,
+                    pressed,
+                });
+                pushed = true;
+            }
+            0x1C => {
+                kb.push(KeyEvent {
+                    code: KeyCode::Enter,
+                    pressed,
+                });
+                pushed = true;
+            }
+            idx if (idx as usize) < US_NORMAL.len() => {
+                let base = US_NORMAL[idx as usize];
+                if base != 0 {
+                    let is_letter = base.is_ascii_lowercase();
+                    let upper = if is_letter {
+                        kb.shifted() ^ kb.caps_lock
+                    } else {
+                        kb.shifted()
+                    };
+                    let ch = if upper { US_SHIFT[idx as usize] } else { base };
+                    if kb.ctrl && pressed && (ch == b'c' || ch == b'C') {
+                        crate::task::request_interrupt();
+                    } else {
+                        kb.push(KeyEvent {
+                            code: KeyCode::Char(ch),
+                            pressed,
+                        });
+                        pushed = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if pushed {
+        crate::task::wake_stdin();
     }
 }
 
@@ -229,6 +253,8 @@ pub fn read_stdin(buf: &mut [u8]) -> usize {
     written
 }
 
+/// Baca stdin sampai ada input. Task diblokir di scheduler (bukan busy-loop)
+/// dan dibangunkan oleh IRQ keyboard; interrupt flag tidak disentuh.
 pub fn read_stdin_blocking(buf: &mut [u8]) -> usize {
     if buf.is_empty() {
         return 0;
@@ -238,18 +264,19 @@ pub fn read_stdin_blocking(buf: &mut [u8]) -> usize {
         if read > 0 {
             return read;
         }
-        unsafe {
-            asm!("sti; hlt; cli", options(nomem, nostack));
-        }
+        crate::task::block_stdin();
     }
 }
 
 pub fn inject(bytes: &[u8]) {
-    let mut keyboard = KEYBOARD.lock();
-    for byte in bytes {
-        keyboard.push(KeyEvent {
-            code: KeyCode::Char(*byte),
-            pressed: true,
-        });
+    {
+        let mut keyboard = KEYBOARD.lock();
+        for byte in bytes {
+            keyboard.push(KeyEvent {
+                code: KeyCode::Char(*byte),
+                pressed: true,
+            });
+        }
     }
+    crate::task::wake_stdin();
 }

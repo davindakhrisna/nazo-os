@@ -95,6 +95,7 @@ pub(super) fn spawn_in(
                     args: args_buf,
                     args_len,
                     wake_at: 0,
+                    stdin_wait: false,
                     irq_mask: user.is_none(),
                 };
                 if let Some((user_entry, user_stack)) = user {
@@ -282,6 +283,7 @@ pub fn reset_for_exec(id: usize) {
         (*tasks)[id].args = [0; ARGS_MAX];
         (*tasks)[id].args_len = 0;
         (*tasks)[id].wake_at = 0;
+        (*tasks)[id].stdin_wait = false;
         (*tasks)[id].fpu = FpuState::default_state();
         (*tasks)[id].waiting_for = 0;
     }

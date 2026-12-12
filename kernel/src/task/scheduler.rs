@@ -134,6 +134,41 @@ pub fn on_timer_tick() {
     schedule();
 }
 
+/// Tidurkan task saat ini sampai ada input keyboard. Aman dari lost-wakeup:
+/// pengecekan ring dilakukan dengan interrupt mati, dan IRQ keyboard langsung
+/// membangunkan task yang menunggu stdin.
+pub fn block_stdin() {
+    let flags = irq_save();
+    let mut wait = true;
+    unsafe {
+        let me = CURRENT_TASK;
+        TASKS[me].stdin_wait = true;
+        if crate::keyboard::has_stdin() {
+            TASKS[me].stdin_wait = false;
+            wait = false;
+        } else {
+            TASKS[me].state = TaskState::Blocked;
+        }
+    }
+    irq_restore(flags);
+    if wait {
+        schedule();
+    }
+}
+
+/// Bangunkan task yang terblokir menunggu stdin (dipanggil dari IRQ keyboard).
+pub fn wake_stdin() {
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        for task in (*tasks).iter_mut() {
+            if task.stdin_wait && task.state == TaskState::Blocked {
+                task.stdin_wait = false;
+                task.state = TaskState::Ready;
+            }
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub fn block_current() {
     unsafe {

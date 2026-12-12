@@ -12,7 +12,7 @@ mod start;
 pub use fd::*;
 pub use process::*;
 pub use query::*;
-pub use scheduler::{on_timer_tick, request_interrupt, yield_now};
+pub use scheduler::{block_stdin, on_timer_tick, request_interrupt, wake_stdin, yield_now};
 pub use start::init;
 
 pub const MAX_TASKS: usize = 16;
@@ -129,6 +129,7 @@ struct Task {
     args: [u8; ARGS_MAX],
     args_len: usize,
     wake_at: u64,
+    stdin_wait: bool,
     irq_mask: bool,
 }
 
@@ -148,6 +149,7 @@ impl Task {
             args: [0; ARGS_MAX],
             args_len: 0,
             wake_at: 0,
+            stdin_wait: false,
             irq_mask: false,
         }
     }
