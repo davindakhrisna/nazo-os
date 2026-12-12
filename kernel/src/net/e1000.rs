@@ -77,6 +77,18 @@ pub(super) fn init_e1000(mmio_phys: u64) {
             if let Some(buf_phys) = mem::alloc_zeroed_frame() {
                 let desc = (rx_virt as *mut E1000RxDesc).add(i);
                 (*desc).addr = buf_phys;
+            } else {
+                for j in 0..i {
+                    let desc = (rx_virt as *mut E1000RxDesc).add(j);
+                    let addr = (*desc).addr;
+                    if addr != 0 {
+                        mem::free_frame(addr);
+                    }
+                }
+                mem::free_frame(rx_phys);
+                mem::free_frame(tx_phys);
+                println!("net: gagal alokasi buffer RX e1000");
+                return;
             }
         }
         mmio_write(mmio_virt, E1000_RDBAL, rx_phys as u32);
@@ -213,15 +225,17 @@ pub fn poll_rx() -> usize {
             if (status & 0x01) == 0 {
                 break;
             }
+            let errors = read_volatile(&raw const (*desc).errors);
             let len = read_volatile(&raw const (*desc).length) as usize;
             let addr = read_volatile(&raw const (*desc).addr);
-            if len >= 14 && addr != 0 {
+            if (status & 0x02) != 0 && errors == 0 && (14..=4096).contains(&len) && addr != 0 {
                 let pkt_virt = mem::phys_to_virt(addr);
                 let pkt = core::slice::from_raw_parts(pkt_virt, len);
                 protocol::handle_packet(net, pkt);
                 count += 1;
             }
             write_volatile(&raw mut (*desc).status, 0);
+            write_volatile(&raw mut (*desc).errors, 0);
             mmio_write(net.mmio_virt, E1000_RDT, net.rx_cur as u32);
             net.rx_cur = (net.rx_cur + 1) % RING_COUNT;
         }
