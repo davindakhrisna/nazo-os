@@ -53,7 +53,7 @@ impl FrameAllocator {
         let mut bitmap_phys: Option<u64> = None;
         for entry in map {
             if entry.kind == MemoryRegionKind::Usable {
-                let aligned_base = align_up(entry.base, PAGE_SIZE);
+                let aligned_base = align_up(entry.base, PAGE_SIZE).max(PAGE_SIZE);
                 let available = entry
                     .base
                     .saturating_add(entry.length)
@@ -99,7 +99,8 @@ impl FrameAllocator {
         if let Some(fb) = boot::framebuffer() {
             let fb_size = fb.height.saturating_mul(fb.pitch);
             if fb_size > 0 {
-                self.reserve_range(fb.address, fb_size);
+                let fb_phys = fb.address.saturating_sub(hhdm);
+                self.reserve_range(fb_phys, fb_size);
             }
         }
 
@@ -143,11 +144,7 @@ impl FrameAllocator {
 
         let start = self.next_hint;
         for base in [start, 0] {
-            let end = if base == start {
-                self.max_frames
-            } else {
-                start
-            };
+            let end = self.max_frames;
             let mut run = 0usize;
             let mut first = 0usize;
             for frame in base..end {
