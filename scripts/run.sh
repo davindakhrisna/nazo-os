@@ -191,7 +191,20 @@ smoke() {
 	local limit="${SMOKE_TIMEOUT:-60}"
 	rm -f "$ROOT/disk.img"
 	ensure_data_disk
-	cp "$ROOT/target/x86_64-unknown-none/release/selftest" "$ROOT/esp/boot/nazo/init"
+	local init_path="$ROOT/esp/boot/nazo/init"
+	local init_bak="$ROOT/target/init.smoke.bak"
+	local had_init=0
+	if [[ -f "$init_path" ]]; then
+		cp "$init_path" "$init_bak"
+		had_init=1
+	fi
+	restore_init() {
+		if [[ "$had_init" -eq 1 && -f "$init_bak" ]]; then
+			mv -f "$init_bak" "$init_path"
+		fi
+	}
+	trap restore_init RETURN
+	cp "$ROOT/target/x86_64-unknown-none/$out_dir/selftest" "$init_path"
 
 	run_boot() {
 		local target="$1"
@@ -261,6 +274,9 @@ smoke() {
 		"selftest: ok file-limit" \
 		"selftest: ok unlink-fd" \
 		"selftest: ok direction-flag" \
+		"selftest: ok seek-dup" \
+		"selftest: ok sleep-poll" \
+		"selftest: ok spawn-wait-kill" \
 		"nazo-os: boot complete" || status=1
 
 	echo "==> boot 2 smoke test (timeout ${limit}s, log: $log2)"
