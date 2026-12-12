@@ -23,20 +23,21 @@ struct Game {
     dir: Dir,
     food: u16,
     score: u32,
-    time: u64,
+    rng: u64,
     alive: bool,
     started: bool,
 }
 
 impl Game {
     fn new() -> Self {
+        let seed = user::time().unwrap_or(1) ^ 0x9E37_79B9_7F4A_7C15;
         let mut game = Self {
             snake: [0; MAX_SNAKE],
             len: 4,
             dir: Dir::Right,
             food: 0,
             score: 0,
-            time: 0,
+            rng: if seed == 0 { 1 } else { seed },
             alive: true,
             started: false,
         };
@@ -47,23 +48,38 @@ impl Game {
         game
     }
 
-    fn set_dir(&mut self, dir: Dir) {
+    fn next_rand(&mut self) -> u32 {
+        let mut x = self.rng ^ user::time().unwrap_or(0);
+        if x == 0 {
+            x = 0x517c_c1b7_2722_0a95;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        (x >> 32) as u32 ^ (x as u32)
+    }
+
+    fn set_dir(&mut self, prev: Dir, dir: Dir) -> bool {
         let opposite = matches!(
-            (self.dir, dir),
+            (prev, dir),
             (Dir::Up, Dir::Down)
                 | (Dir::Down, Dir::Up)
                 | (Dir::Left, Dir::Right)
                 | (Dir::Right, Dir::Left)
         );
-        if !opposite {
+        if !opposite && dir != self.dir {
             self.dir = dir;
+            true
+        } else {
+            false
         }
     }
 
-    fn pick_food(&self) -> u16 {
+    fn pick_food(&mut self) -> u16 {
         let occupied = self.len as u32;
         let free = (WIDTH * HEIGHT) as u32 - occupied;
-        let mut target = (user::time().unwrap_or(0) as u32) % free.max(1);
+        let mut target = self.next_rand() % free.max(1);
         for cell in 0..(WIDTH * HEIGHT) as u16 {
             if self.snake[..self.len].contains(&cell) {
                 continue;
@@ -130,7 +146,21 @@ impl Game {
         for byte in b"\x1b[2J\x1b[Hular: skor " {
             push(*byte);
         }
-        push(b'0' + ((self.score % 10) as u8));
+        let mut digits = [0u8; 10];
+        let mut count = 0usize;
+        let mut val = self.score;
+        if val == 0 {
+            push(b'0');
+        } else {
+            while val > 0 {
+                digits[count] = b'0' + (val % 10) as u8;
+                val /= 10;
+                count += 1;
+            }
+            for i in (0..count).rev() {
+                push(digits[i]);
+            }
+        }
         for byte in b"  (WASD/panah, q keluar)\n" {
             push(*byte);
         }
@@ -181,39 +211,37 @@ fn main() -> u64 {
 
     let mut quit = false;
     while !quit {
+        let prev_dir = game.dir;
+        let mut turned = false;
         while user::poll(user::FD_STDIN).unwrap_or(0) == 1 {
             let mut byte = [0u8; 1];
             if user::read(user::FD_STDIN, &mut byte).unwrap_or(0) == 0 {
                 break;
             }
 
-            match byte[0] {
-                b'q' | b'Q' => quit = true,
-                b'w' | b'W' | user::KEY_UP => {
-                    game.set_dir(Dir::Up);
-                    game.started = true;
+            let wanted = match byte[0] {
+                b'q' | b'Q' => {
+                    quit = true;
+                    None
                 }
-                b's' | b'S' | user::KEY_DOWN => {
-                    game.set_dir(Dir::Down);
-                    game.started = true;
+                b'w' | b'W' | user::KEY_UP => Some(Dir::Up),
+                b's' | b'S' | user::KEY_DOWN => Some(Dir::Down),
+                b'a' | b'A' | user::KEY_LEFT => Some(Dir::Left),
+                b'd' | b'D' | user::KEY_RIGHT => Some(Dir::Right),
+                _ => None,
+            };
+            if let Some(dir) = wanted {
+                if !turned {
+                    turned = game.set_dir(prev_dir, dir);
                 }
-                b'a' | b'A' | user::KEY_LEFT => {
-                    game.set_dir(Dir::Left);
-                    game.started = true;
-                }
-                b'd' | b'D' | user::KEY_RIGHT => {
-                    game.set_dir(Dir::Right);
-                    game.started = true;
-                }
-                _ => {}
+                game.started = true;
             }
         }
         if quit {
             break;
         }
         if !game.started {
-            game.render();
-            let _ = user::sleep(120);
+            let _ = user::sleep(50);
             continue;
         }
 
@@ -222,7 +250,6 @@ fn main() -> u64 {
         if !game.alive {
             break;
         }
-        game.time += 1;
         let _ = user::sleep(150);
     }
 

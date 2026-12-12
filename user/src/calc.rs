@@ -138,9 +138,15 @@ impl<'a> Parser<'a> {
             Some(b'-') => {
                 self.enter()?;
                 self.pos += 1;
-                let res = self.parse_unary();
+                self.skip_ws();
+                let res = if self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                    self.parse_neg_number()
+                } else {
+                    self.parse_unary()
+                        .and_then(|v| v.checked_neg().ok_or(CalcError::Overflow))
+                };
                 self.leave();
-                res?.checked_neg().ok_or(CalcError::Overflow)
+                res
             }
             Some(b'+') => {
                 self.enter()?;
@@ -151,6 +157,23 @@ impl<'a> Parser<'a> {
             }
             _ => self.parse_primary(),
         }
+    }
+
+    fn parse_neg_number(&mut self) -> Result<i64, CalcError> {
+        let mut val: i64 = 0;
+        while let Some(b) = self.peek() {
+            if b.is_ascii_digit() {
+                self.pos += 1;
+                let digit = (b - b'0') as i64;
+                val = val
+                    .checked_mul(10)
+                    .and_then(|v| v.checked_sub(digit))
+                    .ok_or(CalcError::Overflow)?;
+            } else {
+                break;
+            }
+        }
+        Ok(val)
     }
 
     fn parse_primary(&mut self) -> Result<i64, CalcError> {

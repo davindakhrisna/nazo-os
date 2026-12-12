@@ -12,8 +12,11 @@ fn read_line(buf: &mut [u8]) -> Option<usize> {
     let mut byte = [0u8; 1];
     loop {
         match read(FD_STDIN, &mut byte) {
-            Ok(0) => {
-                core::hint::spin_loop();
+            Ok(0) | Err(_) => {
+                if len == 0 {
+                    return None;
+                }
+                return Some(len);
             }
             Ok(_) => match byte[0] {
                 b'\n' | b'\r' => {
@@ -26,24 +29,36 @@ fn read_line(buf: &mut [u8]) -> Option<usize> {
                         print!("\x08 \x08");
                     }
                 }
-                b if len < buf.len() => {
+                b if (0x20..0x7f).contains(&b) && len < buf.len() => {
                     buf[len] = b;
                     len += 1;
                     print!("{}", b as char);
                 }
                 _ => {}
             },
-            Err(_) => {
-                if len == 0 {
-                    return None;
-                }
-                return Some(len);
-            }
         }
     }
 }
 
 fn main() -> u64 {
+    let mut arg_buf = [0u8; 256];
+    let arg_len = user::args(&mut arg_buf).unwrap_or(0) as usize;
+    let cli = core::str::from_utf8(&arg_buf[..arg_len])
+        .unwrap_or("")
+        .trim();
+    if !cli.is_empty() {
+        return match calc::eval(cli) {
+            Ok(val) => {
+                println!("= {}", val);
+                0
+            }
+            Err(err) => {
+                eprint!("calc error: {:?}\n", err);
+                1
+            }
+        };
+    }
+
     println!("nazo-os calc (ketik 'exit' atau 'q' untuk keluar)");
     let mut buf = [0u8; 256];
     loop {
