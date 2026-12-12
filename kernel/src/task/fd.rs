@@ -125,6 +125,37 @@ pub fn fd_dup(fd: u64) -> Result<u64, Errno> {
     Err(Errno::OutOfMemory)
 }
 
+pub fn fd_dup2(old_fd: u64, new_fd: u64) -> Result<u64, Errno> {
+    let old_idx = old_fd as usize;
+    let new_idx = new_fd as usize;
+    if old_idx >= MAX_FDS || new_idx >= MAX_FDS {
+        return Err(Errno::BadFileDescriptor);
+    }
+    unsafe {
+        let tasks = core::ptr::addr_of_mut!(TASKS);
+        let fds = &mut (*tasks)[CURRENT_TASK].fds;
+        if !fds[old_idx].used {
+            return Err(Errno::BadFileDescriptor);
+        }
+        if old_idx == new_idx {
+            return Ok(new_fd);
+        }
+        if fds[new_idx].used {
+            let prev_kind = fds[new_idx].kind;
+            fds[new_idx] = Fd::empty();
+            if let FdKind::Pipe { pipe, read } = prev_kind {
+                crate::pipe::close(pipe, read);
+            }
+        }
+        let kind = fds[old_idx].kind;
+        fds[new_idx] = Fd { kind, used: true };
+        if let FdKind::Pipe { pipe, read } = kind {
+            crate::pipe::retain(pipe, read);
+        }
+        Ok(new_fd)
+    }
+}
+
 pub fn fd_seek(fd: u64, offset: u64) -> Result<u64, Errno> {
     let index = fd as usize;
     if !(3..MAX_FDS).contains(&index) {
@@ -206,7 +237,7 @@ pub fn fd_write(fd: u64, data: &[u8]) -> Result<usize, Errno> {
 
 pub fn fd_close(fd: u64) -> Result<(), Errno> {
     let index = fd as usize;
-    if !(3..MAX_FDS).contains(&index) {
+    if index >= MAX_FDS {
         return Err(Errno::BadFileDescriptor);
     }
     unsafe {

@@ -149,6 +149,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         usage: "kill <pid>",
     },
     CommandInfo {
+        name: "clear",
+        summary: "Bersihkan layar terminal",
+        usage: "clear",
+    },
+    CommandInfo {
         name: "sh",
         summary: "Shell nazo-os",
         usage: "sh",

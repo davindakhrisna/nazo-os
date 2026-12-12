@@ -17,7 +17,7 @@ pub use start::init;
 
 pub const MAX_TASKS: usize = 16;
 const MAX_CHILDREN: usize = 8;
-pub const ARGS_MAX: usize = 128;
+pub const ARGS_MAX: usize = 256;
 pub const MAX_FDS: usize = 8;
 const STACK_SIZE: usize = 16 * 1024;
 
