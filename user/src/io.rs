@@ -1,6 +1,7 @@
+use alloc::vec::Vec;
 use core::fmt;
 
-use crate::{Errno, FD_STDERR, FD_STDOUT, SysResult, close, open, read, write};
+use crate::{Errno, FD_STDERR, FD_STDOUT, SysResult, close, open, read, sleep, write};
 
 pub struct File {
     fd: u64,
@@ -97,5 +98,41 @@ impl Default for Stderr {
 impl fmt::Write for Stderr {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         write_all(FD_STDERR, text.as_bytes())
+    }
+}
+
+pub fn read_all_fd(fd: u64) -> Result<Vec<u8>, Errno> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 512];
+    loop {
+        match read(fd, &mut buf) {
+            Ok(0) => return Ok(out),
+            Ok(n) => out.extend_from_slice(&buf[..n as usize]),
+            Err(Errno::WouldBlock) => {
+                let _ = sleep(5);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+pub fn read_all_path(path: &str) -> Result<Vec<u8>, Errno> {
+    let fd = open(path, 0)?;
+    let res = read_all_fd(fd);
+    let _ = close(fd);
+    res
+}
+
+pub fn stream_fd(src_fd: u64, dst_fd: u64) -> Result<(), Errno> {
+    let mut buf = [0u8; 512];
+    loop {
+        match read(src_fd, &mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => crate::write_all(dst_fd, &buf[..n as usize])?,
+            Err(Errno::WouldBlock) => {
+                let _ = sleep(5);
+            }
+            Err(err) => return Err(err),
+        }
     }
 }

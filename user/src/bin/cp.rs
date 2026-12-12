@@ -2,6 +2,7 @@
 #![no_main]
 
 use user::eprint;
+use user::io::stream_fd;
 
 user::entry!(main);
 
@@ -19,25 +20,17 @@ fn main() -> u64 {
         eprint!("cp: tidak bisa membuka {}\n", src);
         return 1;
     };
-    let mut data = [0u8; 4096];
-    let mut used = 0usize;
-    while used < data.len() {
-        match user::read(fd, &mut data[used..]) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => used += n as usize,
-        }
-    }
-    let _ = user::close(fd);
-
     let Ok(out) = user::open(dst, user::O_CREATE | user::O_TRUNC) else {
         eprint!("cp: tidak bisa membuat {}\n", dst);
+        let _ = user::close(fd);
         return 1;
     };
-    if let Err(err) = user::write_all(out, &data[..used]) {
-        eprint!("cp: gagal menulis {}: {:?}\n", dst, err);
-        let _ = user::close(out);
+    let res = stream_fd(fd, out);
+    let _ = user::close(fd);
+    let _ = user::close(out);
+    if let Err(err) = res {
+        eprint!("cp: gagal menyalin {}: {:?}\n", src, err);
         return 1;
     }
-    let _ = user::close(out);
     0
 }

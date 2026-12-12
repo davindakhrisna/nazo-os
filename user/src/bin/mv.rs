@@ -2,6 +2,7 @@
 #![no_main]
 
 use user::eprint;
+use user::io::read_all_path;
 
 user::entry!(main);
 
@@ -15,25 +16,33 @@ fn main() -> u64 {
         return 1;
     };
 
-    let Ok(fd) = user::open(src, 0) else {
-        eprint!("mv: tidak bisa membuka {}\n", src);
-        return 1;
-    };
-    let mut data = [0u8; 4096];
-    let mut used = 0usize;
-    while used < data.len() {
-        match user::read(fd, &mut data[used..]) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => used += n as usize,
+    let mut norm_a = [0u8; user::path::MAX_PATH_LEN];
+    let mut norm_b = [0u8; user::path::MAX_PATH_LEN];
+    let same = user::path::resolve_path("/", src, &mut norm_a)
+        .ok()
+        .zip(user::path::resolve_path("/", dst, &mut norm_b).ok())
+        .is_some_and(|(la, lb)| norm_a[..la] == norm_b[..lb]);
+    if same || src == dst {
+        if user::stat(src).is_err() {
+            eprint!("mv: {} tidak ditemukan\n", src);
+            return 1;
         }
+        return 0;
     }
-    let _ = user::close(fd);
 
-    let Ok(out) = user::open(dst, 1) else {
+    let data = match read_all_path(src) {
+        Ok(d) => d,
+        Err(err) => {
+            eprint!("mv: tidak bisa membaca {}: {:?}\n", src, err);
+            return 1;
+        }
+    };
+
+    let Ok(out) = user::open(dst, user::O_CREATE | user::O_TRUNC) else {
         eprint!("mv: tidak bisa membuat {}\n", dst);
         return 1;
     };
-    if let Err(err) = user::write(out, &data[..used]) {
+    if let Err(err) = user::write_all(out, &data) {
         eprint!("mv: gagal menulis {}: {:?}\n", dst, err);
         let _ = user::close(out);
         return 1;
