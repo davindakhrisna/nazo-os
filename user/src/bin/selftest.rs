@@ -34,6 +34,9 @@ fn main() -> u64 {
         ("file-limit", fs::check_file_limit()),
         ("unlink-fd", fs::check_unlinked_fd()),
         ("direction-flag", runtime::check_direction_flag()),
+        ("seek-dup", runtime::check_seek_dup()),
+        ("sleep-poll", runtime::check_sleep_poll()),
+        ("spawn-wait-kill", runtime::check_spawn_wait_kill()),
     ] {
         if passed {
             user::println!("selftest: ok {}", name);
