@@ -80,7 +80,17 @@ pub(super) fn spawn_in(
                     exit_code: 0,
                     waiting_for: 0,
                     parent,
-                    fds: [Fd::empty(); MAX_FDS],
+                    fds: {
+                        let parent_fds = (*core::ptr::addr_of!(TASKS))[CURRENT_TASK].fds;
+                        for fd in parent_fds.iter() {
+                            if fd.used
+                                && let FdKind::Pipe { pipe, read } = fd.kind
+                            {
+                                crate::pipe::retain(pipe, read);
+                            }
+                        }
+                        parent_fds
+                    },
                     brk: 0,
                     args: args_buf,
                     args_len,

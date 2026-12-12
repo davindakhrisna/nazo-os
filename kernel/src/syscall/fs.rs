@@ -16,7 +16,7 @@ pub(super) fn sys_write(fd: u64, buf: u64, len: u64, cs: u64) -> u64 {
     }
 
     let bytes = unsafe { core::slice::from_raw_parts(buf as *const u8, len as usize) };
-    if fd == FD_STDOUT || fd == FD_STDERR {
+    if (fd == FD_STDOUT || fd == FD_STDERR) && !crate::task::fd_is_open(fd) {
         console::write_bytes(bytes);
         return len;
     }
@@ -82,7 +82,7 @@ pub(super) fn sys_read(fd: u64, ptr: u64, len: u64, cs: u64) -> u64 {
         return errno(Errno::InvalidArgument);
     }
     let buffer = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) };
-    if fd == FD_STDIN {
+    if fd == FD_STDIN && !crate::task::fd_is_open(fd) {
         return crate::keyboard::read_stdin_blocking(buffer) as u64;
     }
     match crate::task::fd_read(fd, buffer) {
