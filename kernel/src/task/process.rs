@@ -62,7 +62,7 @@ pub(super) fn spawn_in(
                 }
                 let stack_top = core::ptr::addr_of!(STACKS[id].0) as u64 + STACK_SIZE as u64;
 
-                let rsp = (stack_top - 8) as *mut u64;
+                let rsp = (stack_top - 16) as *mut u64;
                 *rsp = task_trampoline as *const () as u64;
                 let args_len = args.len().min(ARGS_MAX);
                 let mut args_buf = [0u8; ARGS_MAX];
@@ -95,7 +95,7 @@ pub(super) fn spawn_in(
                     args: args_buf,
                     args_len,
                     wake_at: 0,
-                    irq_mask: false,
+                    irq_mask: user.is_none(),
                 };
                 if let Some((user_entry, user_stack)) = user {
                     USER_ENTRY[id] = user_entry;
@@ -136,6 +136,9 @@ pub fn exit_current(code: u64) -> ! {
         }
         TASKS[id].state = TaskState::Zombie;
         TASKS[id].exit_code = code;
+        if FOREGROUND.load(Ordering::Relaxed) == id {
+            FOREGROUND.store(0, Ordering::Relaxed);
+        }
         if INIT_TASK == id {
             if code == 0 {
                 println!("init: PID 1 keluar bersih");
@@ -179,15 +182,21 @@ pub fn wait_for(pid: usize) -> Option<u64> {
     if pid >= MAX_TASKS {
         return None;
     }
+    let flags = irq_save();
     unsafe {
         if TASKS[pid].parent != CURRENT_TASK {
+            irq_restore(flags);
             return None;
         }
         match TASKS[pid].state {
-            TaskState::Unused => return None,
+            TaskState::Unused => {
+                irq_restore(flags);
+                return None;
+            }
             TaskState::Zombie => {
                 let code = TASKS[pid].exit_code;
                 TASKS[pid] = Task::empty();
+                irq_restore(flags);
                 return Some(code);
             }
             _ => {}
@@ -196,6 +205,7 @@ pub fn wait_for(pid: usize) -> Option<u64> {
         TASKS[me].waiting_for = pid;
         TASKS[me].state = TaskState::Blocked;
     }
+    irq_restore(flags);
     schedule();
     unsafe {
         let code = TASKS[pid].exit_code;
@@ -248,12 +258,16 @@ pub fn set_foreground(pid: usize) -> bool {
 }
 
 pub fn sleep_current(ms: u64) {
-    let deadline = crate::cpu::uptime_ms().saturating_add(ms.min(60_000));
+    let deadline = crate::cpu::uptime_ms()
+        .saturating_add(ms.min(60_000))
+        .max(1);
+    let flags = irq_save();
     unsafe {
         let tasks = core::ptr::addr_of_mut!(TASKS);
         (*tasks)[CURRENT_TASK].wake_at = deadline;
         (*tasks)[CURRENT_TASK].state = TaskState::Blocked;
     }
+    irq_restore(flags);
     schedule();
 }
 

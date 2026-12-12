@@ -40,13 +40,19 @@ fn schedule_locked() {
 
         for offset in 1..=MAX_TASKS {
             let candidate = (prev + offset) % MAX_TASKS;
-            if candidate != 0 && TASKS[candidate].state == TaskState::Ready {
+            if candidate > 1 && TASKS[candidate].state == TaskState::Ready {
                 next = Some(candidate);
                 break;
             }
         }
 
-        let next = next.unwrap_or(0);
+        let next = next.unwrap_or_else(|| {
+            if TASKS[1].state == TaskState::Ready {
+                1
+            } else {
+                0
+            }
+        });
         if next == prev {
             return;
         }
@@ -109,12 +115,6 @@ pub fn request_interrupt() {
 }
 
 pub fn on_timer_tick() {
-    if INTERRUPT_PENDING.swap(false, Ordering::Relaxed) {
-        let fg = FOREGROUND.load(Ordering::Relaxed);
-        if fg != 0 {
-            let _ = kill(fg, 130);
-        }
-    }
     let now = crate::cpu::uptime_ms();
     unsafe {
         let tasks = core::ptr::addr_of_mut!(TASKS);
@@ -123,6 +123,12 @@ pub fn on_timer_tick() {
                 task.wake_at = 0;
                 task.state = TaskState::Ready;
             }
+        }
+    }
+    if INTERRUPT_PENDING.swap(false, Ordering::Relaxed) {
+        let fg = FOREGROUND.load(Ordering::Relaxed);
+        if fg != 0 {
+            let _ = kill(fg, 130);
         }
     }
     schedule();
