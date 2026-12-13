@@ -1,6 +1,8 @@
-use crate::font;
+use crate::{font, logo};
 
 use super::terminal::{CURSOR, Console, WHITE};
+
+const LOGO_COLOR: u32 = WHITE;
 
 impl Console {
     fn write_word(&mut self, base: u64, index: usize, word: u64) {
@@ -109,17 +111,28 @@ impl Console {
         }
     }
 
-    pub(super) fn count_pixels(&self) -> u64 {
-        let mut count = 0u64;
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let value =
-                    unsafe { ((self.addr + y * self.pitch + x * 4) as *const u32).read_volatile() };
-                if value != 0 {
-                    count += 1;
+    pub(super) fn draw_logo(&self, x: u64, y: u64, scale: u64) {
+        let w = logo::WIDTH as u64 * scale;
+        let h = logo::HEIGHT as u64 * scale;
+        if scale == 0 || x + w > self.width || y + h > self.height || (x + w) * 4 > self.pitch {
+            return;
+        }
+        for (row, &bits) in logo::DATA.iter().enumerate() {
+            for col in 0..logo::WIDTH {
+                if (bits >> (logo::WIDTH - 1 - col)) & 1 == 0 {
+                    continue;
+                }
+                let px = x + col as u64 * scale;
+                let py = y + row as u64 * scale;
+                for dy in 0..scale {
+                    let row_ptr = (self.addr + (py + dy) * self.pitch + px * 4) as *mut u32;
+                    for dx in 0..scale {
+                        unsafe {
+                            row_ptr.add(dx as usize).write_volatile(LOGO_COLOR);
+                        }
+                    }
                 }
             }
         }
-        count
     }
 }

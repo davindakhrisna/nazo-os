@@ -5,7 +5,7 @@ use super::exception::{
     isr_ac, isr_bp, isr_de, isr_df, isr_gp, isr_mc, isr_nmi, isr_np, isr_pf, isr_spurious, isr_ss,
     isr_ud,
 };
-use super::irq::{isr_apic_timer, isr_irq0, isr_irq1, isr_irq11, isr_irq14};
+use super::irq::{isr_irq0, isr_irq1};
 use crate::println;
 
 #[repr(C, packed)]
@@ -83,9 +83,6 @@ fn init_idt() {
         IDT[18] = IdtEntry::new(isr_mc as *const () as u64, 0);
         IDT[32] = IdtEntry::new(isr_irq0 as *const () as u64, 0);
         IDT[33] = IdtEntry::new(isr_irq1 as *const () as u64, 0);
-        IDT[43] = IdtEntry::new(isr_irq11 as *const () as u64, 0);
-        IDT[46] = IdtEntry::new(isr_irq14 as *const () as u64, 0);
-        IDT[48] = IdtEntry::new(isr_apic_timer as *const () as u64, 0);
         IDT[255] = IdtEntry::new(isr_spurious as *const () as u64, 0);
 
         let pointer = DescriptorTablePointer {
@@ -101,11 +98,30 @@ fn init_idt() {
     }
 
     println!(
-        "idt: loaded (#DE, #NMI, #BP, #UD, #DF[IST1], #NP, #SS, #GP, #PF, #AC, #MC, IRQ0/1/11/14, 0xFF)"
+        "idt: loaded (#DE, #NMI, #BP, #UD, #DF[IST1], #NP, #SS, #GP, #PF, #AC, #MC, IRQ0/1, 0xFF)"
     );
 }
 
+fn disable_apic() {
+    unsafe {
+        let (low, high): (u32, u32);
+        asm!("rdmsr", in("ecx") 0x1Bu32, out("eax") low, out("edx") high, options(nomem, nostack));
+        let apic_base = ((high as u64) << 32) | (low as u64);
+        if apic_base & (1 << 11) != 0 {
+            let disabled = apic_base & !(1 << 11);
+            asm!(
+                "wrmsr",
+                in("ecx") 0x1Bu32,
+                in("eax") disabled as u32,
+                in("edx") (disabled >> 32) as u32,
+                options(nomem, nostack)
+            );
+        }
+    }
+}
+
 fn init_pic() {
+    disable_apic();
     unsafe {
         crate::console::outb(0x20, 0x11);
         crate::console::outb(0xA0, 0x11);

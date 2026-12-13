@@ -16,6 +16,17 @@ pub(crate) unsafe fn outb(port: u16, value: u8) {
     }
 }
 
+pub(crate) unsafe fn outw(port: u16, value: u16) {
+    unsafe {
+        core::arch::asm!(
+            "out dx, ax",
+            in("dx") port,
+            in("ax") value,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+}
+
 pub unsafe fn inb(port: u16) -> u8 {
     let value: u8;
 
@@ -23,20 +34,6 @@ pub unsafe fn inb(port: u16) -> u8 {
         core::arch::asm!(
             "in al, dx",
             out("al") value,
-            in("dx") port,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
-    value
-}
-
-pub unsafe fn inl(port: u16) -> u32 {
-    let value: u32;
-
-    unsafe {
-        core::arch::asm!(
-            "in eax, dx",
-            out("eax") value,
             in("dx") port,
             options(nomem, nostack, preserves_flags)
         );
@@ -67,7 +64,11 @@ static SERIAL_LOCK: SpinLock<()> = SpinLock::new(());
 static USER_DRAW: AtomicBool = AtomicBool::new(false);
 
 pub fn begin_shell() {
-    crate::logbuf::stop_boot();
+    let now = crate::cpu::uptime_ms();
+    if now < 1000 {
+        crate::task::sleep_current(1000 - now);
+    }
+    crate::keyboard::clear_stdin();
     USER_DRAW.store(true, Ordering::Relaxed);
     crate::fb::clear();
 }
@@ -76,20 +77,12 @@ pub fn user_draw() -> bool {
     USER_DRAW.load(Ordering::Relaxed)
 }
 
-pub fn write_serial(bytes: &[u8]) {
-    let _guard = SERIAL_LOCK.lock();
-    for &byte in bytes {
-        write_byte(byte);
-    }
-}
-
 struct Serial;
 
 impl Write for Serial {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         let _guard = SERIAL_LOCK.lock();
         for byte in text.bytes() {
-            crate::logbuf::capture_boot(&[byte]);
             if byte == b'\n' {
                 write_byte(b'\r');
             }
@@ -102,7 +95,6 @@ impl Write for Serial {
 pub fn write_bytes(bytes: &[u8]) {
     let _guard = SERIAL_LOCK.lock();
     for &byte in bytes {
-        crate::logbuf::capture_boot(&[byte]);
         write_byte(byte);
     }
     if USER_DRAW.load(Ordering::Relaxed) {

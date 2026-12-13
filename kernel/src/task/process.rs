@@ -17,18 +17,29 @@ extern "C" fn task_trampoline() -> ! {
 }
 
 fn user_trampoline() {
-    let (entry, stack) = unsafe {
+    let (entry, stack, arg) = unsafe {
         let id = CURRENT_TASK;
-        (USER_ENTRY[id], USER_STACK[id])
+        (USER_ENTRY[id], USER_STACK[id], USER_ARG[id])
     };
     unsafe {
-        crate::cpu::enter_user(entry, stack);
+        crate::cpu::enter_user(entry, stack, arg);
     }
 }
 
 pub fn spawn_user(entry: u64, stack: u64, pml4: u64, args: &[u8]) -> Option<usize> {
     let parent = unsafe { CURRENT_TASK };
-    spawn_in(user_trampoline, pml4, parent, Some((entry, stack)), args)
+    spawn_in(user_trampoline, pml4, parent, Some((entry, stack, 0)), args)
+}
+
+pub fn spawn_thread(entry: u64, stack: u64, arg: u64) -> Option<usize> {
+    let (parent, pml4) = unsafe { (CURRENT_TASK, TASKS[CURRENT_TASK].pml4) };
+    spawn_in(
+        user_trampoline,
+        pml4,
+        parent,
+        Some((entry, stack, arg)),
+        b"",
+    )
 }
 
 #[allow(dead_code)]
@@ -40,7 +51,7 @@ pub(super) fn spawn_in(
     entry: fn(),
     pml4: u64,
     parent: usize,
-    user: Option<(u64, u64)>,
+    user: Option<(u64, u64, u64)>,
     args: &[u8],
 ) -> Option<usize> {
     let flags = irq_save();
@@ -80,26 +91,23 @@ pub(super) fn spawn_in(
                     exit_code: 0,
                     waiting_for: 0,
                     parent,
-                    fds: {
-                        let parent_fds = (*core::ptr::addr_of!(TASKS))[CURRENT_TASK].fds;
-                        for fd in parent_fds.iter() {
-                            if fd.used
-                                && let FdKind::Pipe { pipe, read } = fd.kind
-                            {
-                                crate::pipe::retain(pipe, read);
-                            }
-                        }
-                        parent_fds
-                    },
+                    fds: (*core::ptr::addr_of!(TASKS))[CURRENT_TASK].fds,
                     brk: 0,
                     args: args_buf,
                     args_len,
                     wake_at: 0,
                     irq_mask: user.is_none(),
+                    burst_est: 10,
+                    cpu_ticks: 0,
+                    wait_ticks: 0,
+                    prio: 0,
+                    group: (id % 2) as u8,
+                    seq: NEXT_SEQ.fetch_add(1, Ordering::Relaxed),
                 };
-                if let Some((user_entry, user_stack)) = user {
+                if let Some((user_entry, user_stack, user_arg)) = user {
                     USER_ENTRY[id] = user_entry;
                     USER_STACK[id] = user_stack;
+                    USER_ARG[id] = user_arg;
                 }
                 TASKS[id].state = TaskState::Ready;
                 break 'scan Some(id);
@@ -131,7 +139,12 @@ pub fn exit_current(code: u64) -> ! {
         reap_orphans();
         release_fds(id);
         let pml4 = TASKS[id].pml4;
-        if pml4 != 0 && KERNEL_PML4 != 0 && pml4 != KERNEL_PML4 {
+        let shared = (1..MAX_TASKS).any(|other| {
+            other != id
+                && !matches!(TASKS[other].state, TaskState::Unused | TaskState::Zombie)
+                && TASKS[other].pml4 == pml4
+        });
+        if !shared && pml4 != 0 && KERNEL_PML4 != 0 && pml4 != KERNEL_PML4 {
             queue_pending_free(pml4);
         }
         TASKS[id].state = TaskState::Zombie;
@@ -205,15 +218,16 @@ pub fn wait_for(pid: usize) -> Option<u64> {
         TASKS[me].waiting_for = pid;
         TASKS[me].state = TaskState::Blocked;
     }
-    irq_restore(flags);
     schedule();
-    unsafe {
+    let code = unsafe {
         let code = TASKS[pid].exit_code;
         if matches!(TASKS[pid].state, TaskState::Zombie) {
             TASKS[pid] = Task::empty();
         }
-        Some(code)
-    }
+        code
+    };
+    irq_restore(flags);
+    Some(code)
 }
 
 pub fn kill(pid: usize, code: u64) -> bool {
@@ -230,7 +244,12 @@ pub fn kill(pid: usize, code: u64) -> bool {
         }
         release_fds(pid);
         let pml4 = (*tasks)[pid].pml4;
-        if pml4 != 0 && KERNEL_PML4 != 0 && pml4 != KERNEL_PML4 {
+        let shared = (1..MAX_TASKS).any(|other| {
+            other != pid
+                && !matches!((*tasks)[other].state, TaskState::Unused | TaskState::Zombie)
+                && (*tasks)[other].pml4 == pml4
+        });
+        if !shared && pml4 != 0 && KERNEL_PML4 != 0 && pml4 != KERNEL_PML4 {
             queue_pending_free(pml4);
         }
         (*tasks)[pid].state = TaskState::Zombie;
@@ -267,8 +286,8 @@ pub fn sleep_current(ms: u64) {
         (*tasks)[CURRENT_TASK].wake_at = deadline;
         (*tasks)[CURRENT_TASK].state = TaskState::Blocked;
     }
-    irq_restore(flags);
     schedule();
+    irq_restore(flags);
 }
 
 pub fn reset_for_exec(id: usize) {

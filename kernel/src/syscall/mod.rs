@@ -1,10 +1,10 @@
 use core::arch::asm;
 
 use shared::{
-    Errno, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_DUP, SYS_DUP2, SYS_EXEC, SYS_EXIT, SYS_GETARGS,
-    SYS_GETPID, SYS_KILL, SYS_LOG, SYS_MEMINFO, SYS_MKDIR, SYS_NETINFO, SYS_OPEN, SYS_PIPE,
-    SYS_POLL, SYS_PS, SYS_READ, SYS_READDIR, SYS_SEEK, SYS_SET_FG, SYS_SHUTDOWN, SYS_SLEEP,
-    SYS_SPAWN, SYS_STAT, SYS_SYNC, SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE,
+    Errno, FD_STDOUT, SYS_BRK, SYS_CLOSE, SYS_EXEC, SYS_EXIT, SYS_GETARGS, SYS_GETPID, SYS_KILL,
+    SYS_MEMINFO, SYS_MKDIR, SYS_OPEN, SYS_POLL, SYS_PS, SYS_READ, SYS_READDIR, SYS_SCHED_POLICY,
+    SYS_SEEK, SYS_SEM_CLOSE, SYS_SEM_INIT, SYS_SEM_POST, SYS_SEM_WAIT, SYS_SET_FG, SYS_SHUTDOWN,
+    SYS_SLEEP, SYS_SPAWN, SYS_STAT, SYS_THREAD_CREATE, SYS_TIME, SYS_UNLINK, SYS_WAIT, SYS_WRITE,
 };
 
 mod fs;
@@ -108,29 +108,13 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
             Err(err) => errno(err),
         },
         SYS_BRK => process::sys_brk(frame.rdi),
-        SYS_PIPE => process::sys_pipe(frame.rdi, frame.cs),
         SYS_TIME => crate::cpu::uptime_ms(),
         SYS_STAT => fs::sys_stat(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         SYS_SEEK => match crate::task::fd_seek(frame.rdi, frame.rsi) {
             Ok(offset) => offset,
             Err(err) => errno(err),
         },
-        SYS_DUP => match crate::task::fd_dup(frame.rdi) {
-            Ok(fd) => fd,
-            Err(err) => errno(err),
-        },
-        SYS_DUP2 => match crate::task::fd_dup2(frame.rdi, frame.rsi) {
-            Ok(fd) => fd,
-            Err(err) => errno(err),
-        },
         SYS_SPAWN => process::sys_spawn(frame.rdi, frame.rsi, frame.cs),
-        SYS_UNLINK => fs::sys_unlink(frame.rdi, frame.rsi, frame.cs),
-        SYS_MKDIR => fs::sys_mkdir(frame.rdi, frame.rsi, frame.cs),
-        SYS_SYNC => match crate::fs::sync() {
-            Ok(()) => 0,
-            Err(err) => errno(err),
-        },
-        SYS_LOG => system::sys_log(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         SYS_GETARGS => process::sys_getargs(frame.rdi, frame.rsi, frame.cs),
         SYS_SLEEP => system::sys_sleep(frame.rdi),
         SYS_KILL => process::sys_kill(frame.rdi, frame.rsi),
@@ -139,8 +123,33 @@ extern "C" fn dispatch(frame: *mut Frame) -> u64 {
         SYS_READDIR => fs::sys_readdir(frame.rdi, frame.rsi, frame.rdx, frame.cs),
         SYS_PS => system::sys_ps(frame.rdi, frame.rsi, frame.cs),
         SYS_MEMINFO => system::sys_meminfo(frame.rdi, frame.cs),
-        SYS_NETINFO => system::sys_netinfo(frame.rdi, frame.cs),
-        SYS_SHUTDOWN => crate::acpi::shutdown(),
+        SYS_SHUTDOWN => system::sys_shutdown(),
+        SYS_UNLINK => fs::sys_unlink(frame.rdi, frame.rsi, frame.cs),
+        SYS_MKDIR => fs::sys_mkdir(frame.rdi, frame.rsi, frame.cs),
+        SYS_THREAD_CREATE => process::sys_thread_create(frame.rdi, frame.rsi, frame.rdx, frame.cs),
+        SYS_SEM_INIT => match crate::sem::init(frame.rdi as isize) {
+            Ok(id) => id,
+            Err(err) => errno(err),
+        },
+        SYS_SEM_WAIT => match crate::sem::wait(frame.rdi as usize) {
+            Ok(()) => 0,
+            Err(err) => errno(err),
+        },
+        SYS_SEM_POST => match crate::sem::post(frame.rdi as usize) {
+            Ok(()) => 0,
+            Err(err) => errno(err),
+        },
+        SYS_SEM_CLOSE => match crate::sem::close(frame.rdi as usize) {
+            Ok(()) => 0,
+            Err(err) => errno(err),
+        },
+        SYS_SCHED_POLICY => {
+            if crate::task::set_policy(frame.rdi) {
+                0
+            } else {
+                errno(Errno::InvalidArgument)
+            }
+        }
         _ => errno(Errno::InvalidArgument),
     }
 }

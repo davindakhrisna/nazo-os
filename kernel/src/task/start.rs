@@ -10,13 +10,13 @@ pub fn init() {
     unsafe {
         let mut cr0: u64;
         asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
-        cr0 &= !(1 << 2); // Clear EM
-        cr0 |= 1 << 1; // Set MP
+        cr0 &= !(1 << 2);
+        cr0 |= 1 << 1;
         asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack, preserves_flags));
 
         let mut cr4: u64;
         asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
-        cr4 |= (1 << 9) | (1 << 10); // Set OSFXSR | OSXMMEXCPT
+        cr4 |= (1 << 9) | (1 << 10);
         asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
 
         TASKS[0].state = TaskState::Running;

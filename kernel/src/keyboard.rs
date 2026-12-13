@@ -201,6 +201,13 @@ pub const KEY_DELETE: u8 = 0x86;
 pub const KEY_PAGE_UP: u8 = 0x87;
 pub const KEY_PAGE_DOWN: u8 = 0x88;
 
+pub fn clear_stdin() {
+    let mut kb = KEYBOARD.lock();
+    kb.head = 0;
+    kb.tail = 0;
+    kb.ring = [None; RING_CAP];
+}
+
 pub fn has_stdin() -> bool {
     let mut guard = KEYBOARD.lock();
     let kb = &mut *guard;

@@ -8,8 +8,7 @@ fn decode(raw: u64) -> SysResult {
         -3 => Err(Errno::NotSupported),
         -4 => Err(Errno::OutOfMemory),
         -5 => Err(Errno::BadFileDescriptor),
-        -6 => Err(Errno::PermissionDenied),
-        -7 => Err(Errno::NoSpace),
+        -6 => Err(Errno::WouldBlock),
         _ => Err(Errno::InvalidArgument),
     }
 }

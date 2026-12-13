@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 
-
-
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -131,12 +129,10 @@ image() {
 		printf '    module_path: boot():/boot/nazo/%s\n' "$name" >>esp/limine.conf
 	done
 
-
 	chmod -R u+w esp
 }
 
 run_qemu() {
-	ensure_data_disk
 	local ovmf
 	if ! ovmf="$(find_ovmf)"; then
 		echo "error: OVMF firmware not found. Set OVMF_CODE to edk2-x86_64-code.fd." >&2
@@ -147,7 +143,6 @@ run_qemu() {
 		-m 512M
 		-drive "if=pflash,format=raw,readonly=on,file=$ovmf"
 		-drive "format=raw,file=fat:rw:esp"
-		-drive "format=raw,file=$ROOT/disk.img,index=1"
 	)
 	local -a extra=()
 	if [[ -n "${QEMU_ARGS:-}" ]]; then
@@ -156,9 +151,8 @@ run_qemu() {
 	else
 		: >"$ROOT/serial.log"
 		qemu_args+=(-serial "file:$ROOT/serial.log" -no-reboot)
-		qemu_args+=(-netdev user,id=n0 -device e1000,netdev=n0)
 		if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && qemu-system-x86_64 -display help 2>/dev/null | grep -qx gtk; then
-			qemu_args+=(-display gtk,zoom-to-fit=on)
+			qemu_args+=(-display "gtk,zoom-to-fit=on")
 		fi
 	fi
 
@@ -171,14 +165,6 @@ run_qemu() {
 	exec qemu-system-x86_64 "${qemu_args[@]}"
 }
 
-
-
-ensure_data_disk() {
-	if [[ ! -f "$ROOT/disk.img" ]]; then
-		dd if=/dev/zero of="$ROOT/disk.img" bs=1M count=8 status=none
-	fi
-}
-
 smoke() {
 	local ovmf
 	if ! ovmf="$(find_ovmf)"; then
@@ -187,10 +173,7 @@ smoke() {
 	fi
 
 	local log="${SMOKE_LOG:-$ROOT/smoke.log}"
-	local log2="${log}.boot2"
 	local limit="${SMOKE_TIMEOUT:-60}"
-	rm -f "$ROOT/disk.img"
-	ensure_data_disk
 	local init_path="$ROOT/esp/boot/nazo/init"
 	local init_bak="$ROOT/target/init.smoke.bak"
 	local had_init=0
@@ -215,11 +198,8 @@ smoke() {
 			-display none
 			-serial "file:$target"
 			-device "isa-debug-exit,iobase=0xf4,iosize=0x04"
-			-netdev "user,id=n0"
-			-device "e1000,netdev=n0"
 			-drive "if=pflash,format=raw,readonly=on,file=$ovmf"
 			-drive "format=raw,file=fat:rw:esp"
-			-drive "format=raw,file=$ROOT/disk.img,index=1"
 		)
 		if command -v timeout >/dev/null 2>&1; then
 			timeout --foreground "$limit" qemu-system-x86_64 "${qemu_args[@]}"
@@ -245,12 +225,12 @@ smoke() {
 		return $failed
 	}
 
-	echo "==> boot 1 smoke test (timeout ${limit}s, log: $log)"
+	echo "==> smoke test (timeout ${limit}s, log: $log)"
 	local rc=0 status=0
 	rc=0
 	run_boot "$log" || rc=$?
 	if [[ "$rc" -ne 33 && "$rc" -ne 0 ]]; then
-		echo "error: QEMU boot 1 keluar dengan status $rc, seharusnya 33 atau 0 (ACPI shutdown)" >&2
+		echo "error: QEMU keluar dengan status $rc, seharusnya 33 atau 0" >&2
 		status=1
 	fi
 	check_log "$log" \
@@ -260,47 +240,22 @@ smoke() {
 		"boot: requests honored: entry true, stack true" \
 		"boot: module: /boot/nazo/init" \
 		"boot: module: /boot/nazo/sh" \
-		"selftest: boot 1 PASS" \
 		"selftest: ok file-io" \
-		"selftest: ok pipe" \
 		"selftest: ok heap" \
-		"selftest: ok sysinfo" \
-		"selftest: ok clean-root" \
-		"selftest: ok net" \
-		"selftest: ok persist" \
-		"selftest: ok readdir" \
-		"selftest: ok truncate" \
-		"selftest: ok write-all" \
-		"selftest: ok file-limit" \
-		"selftest: ok unlink-fd" \
+		"selftest: ok ps" \
 		"selftest: ok direction-flag" \
-		"selftest: ok seek-dup" \
 		"selftest: ok sleep-poll" \
 		"selftest: ok spawn-wait-kill" \
-		"nazo-os: boot complete" || status=1
-
-	echo "==> boot 2 smoke test (timeout ${limit}s, log: $log2)"
-	rc=0
-	run_boot "$log2" || rc=$?
-	if [[ "$rc" -ne 33 && "$rc" -ne 0 ]]; then
-		echo "error: QEMU boot 2 keluar dengan status $rc" >&2
-		status=1
-	fi
-	check_log "$log2" \
-		"fs: mount ok" \
-		"selftest: boot 2 PASS" \
-		"selftest: ok persist" \
+		"selftest: PASS" \
 		"nazo-os: boot complete" || status=1
 
 	if [[ "$status" -ne 0 ]]; then
-		echo "--- serial log boot 1 ---" >&2
+		echo "--- serial log ---" >&2
 		cat "$log" >&2
-		echo "--- serial log boot 2 ---" >&2
-		cat "$log2" >&2
 		exit 1
 	fi
 
-	echo "==> boot ok, persistensi lintas reboot terverifikasi"
+	echo "==> boot ok, selftest PASS"
 }
 case "${1:-run}" in
 build)

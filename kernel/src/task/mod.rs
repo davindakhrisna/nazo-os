@@ -12,7 +12,9 @@ mod start;
 pub use fd::*;
 pub use process::*;
 pub use query::*;
-pub use scheduler::{on_timer_tick, request_interrupt, yield_now};
+pub use scheduler::{
+    block_current, on_timer_tick, request_interrupt, set_policy, unblock, yield_now,
+};
 pub use start::init;
 
 pub const MAX_TASKS: usize = 16;
@@ -63,21 +65,11 @@ pub enum FdKind {
         data: &'static [u8],
         offset: usize,
     },
-    Pipe {
-        pipe: usize,
-        read: bool,
-    },
     Node {
         node: usize,
         offset: usize,
         generation: u32,
     },
-}
-
-impl FdKind {
-    pub const fn pipe(pipe: usize, read: bool) -> Self {
-        Self::Pipe { pipe, read }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -104,10 +96,8 @@ struct FpuState {
 impl FpuState {
     const fn default_state() -> Self {
         let mut data = [0u8; 512];
-        // x87 FPU Control Word (FCW) = 0x037F
         data[0] = 0x7F;
         data[1] = 0x03;
-        // SSE MXCSR = 0x1F80 (mask all SIMD exceptions)
         data[24] = 0x80;
         data[25] = 0x1F;
         Self { data }
@@ -130,6 +120,12 @@ struct Task {
     args_len: usize,
     wake_at: u64,
     irq_mask: bool,
+    burst_est: u64,
+    cpu_ticks: u64,
+    wait_ticks: u64,
+    prio: u8,
+    group: u8,
+    seq: u64,
 }
 
 impl Task {
@@ -149,6 +145,12 @@ impl Task {
             args_len: 0,
             wake_at: 0,
             irq_mask: false,
+            burst_est: 10,
+            cpu_ticks: 0,
+            wait_ticks: 0,
+            prio: 0,
+            group: 0,
+            seq: 0,
         }
     }
 }
@@ -160,6 +162,8 @@ static mut PENDING_FREE: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut PENDING_LEN: usize = 0;
 static mut USER_ENTRY: [u64; MAX_TASKS] = [0; MAX_TASKS];
 static mut USER_STACK: [u64; MAX_TASKS] = [0; MAX_TASKS];
+static mut USER_ARG: [u64; MAX_TASKS] = [0; MAX_TASKS];
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
 #[repr(align(16))]
 struct KernelStack([u8; STACK_SIZE]);
 

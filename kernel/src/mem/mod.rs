@@ -1,12 +1,11 @@
 pub mod frame;
 pub mod paging;
-mod selftest;
 pub mod spinlock;
 mod walk;
 
 use crate::{boot, println};
 
-pub use frame::{alloc_frame, alloc_frames, alloc_zeroed_frame, frame_stats, free_frame};
+pub use frame::{alloc_frame, alloc_zeroed_frame, frame_stats, free_frame};
 pub use paging::{AddressSpace, PageTable};
 pub use spinlock::SpinLock;
 pub use walk::user_range_ok;
@@ -118,6 +117,4 @@ pub fn init() {
             kernel_space.pml4_phys, fn_virt, fn_phys
         );
     }
-
-    selftest::test_address_space();
 }

@@ -81,21 +81,6 @@ pub(super) fn sys_getargs(ptr: u64, len: u64, cs: u64) -> u64 {
     crate::task::copy_args(buffer) as u64
 }
 
-pub(super) fn sys_pipe(ptr: u64, cs: u64) -> u64 {
-    if cs & 0x3 == 0x3 && (!ptr.is_multiple_of(8) || !crate::mem::user_range_ok(ptr, 16, true)) {
-        return errno(Errno::InvalidArgument);
-    }
-    let Some((read_fd, write_fd)) = crate::pipe::create() else {
-        return errno(Errno::OutOfMemory);
-    };
-    unsafe {
-        let out = ptr as *mut u64;
-        core::ptr::write_unaligned(out, read_fd);
-        core::ptr::write_unaligned(out.add(1), write_fd);
-    }
-    0
-}
-
 pub(super) fn sys_exec(frame: &mut Frame, ptr: u64, len: u64) -> u64 {
     let Some(path) = user_path(ptr, len, frame.cs) else {
         return errno(Errno::InvalidArgument);
@@ -103,6 +88,21 @@ pub(super) fn sys_exec(frame: &mut Frame, ptr: u64, len: u64) -> u64 {
     match crate::elf::exec(frame, path.as_str()) {
         Ok(()) => 0,
         Err(err) => errno(err),
+    }
+}
+
+pub(super) fn sys_thread_create(entry: u64, stack: u64, arg: u64, cs: u64) -> u64 {
+    if entry == 0
+        || stack < 16
+        || (cs & 0x3 == 0x3
+            && (!crate::mem::user_range_ok(entry, 1, false)
+                || !crate::mem::user_range_ok(stack - 16, 16, true)))
+    {
+        return errno(Errno::InvalidArgument);
+    }
+    match crate::task::spawn_thread(entry, stack, arg) {
+        Some(tid) => tid as u64,
+        None => errno(Errno::OutOfMemory),
     }
 }
 

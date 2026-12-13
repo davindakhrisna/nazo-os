@@ -14,7 +14,6 @@ pub(super) fn sys_write(fd: u64, buf: u64, len: u64, cs: u64) -> u64 {
     if cs & 0x3 == 0x3 && !crate::mem::user_range_ok(buf, len, false) {
         return errno(Errno::InvalidArgument);
     }
-
     let bytes = unsafe { core::slice::from_raw_parts(buf as *const u8, len as usize) };
     if (fd == FD_STDOUT || fd == FD_STDERR) && !crate::task::fd_is_open(fd) {
         console::write_bytes(bytes);
@@ -133,9 +132,6 @@ pub(super) fn sys_readdir(ptr: u64, len: u64, index: u64, cs: u64) -> u64 {
     let Ok(path) = core::str::from_utf8(&path[..path_len]) else {
         return errno(Errno::InvalidArgument);
     };
-    if path.is_empty() {
-        return errno(Errno::InvalidArgument);
-    }
     let Some(dir) = crate::fs::resolve_id(path) else {
         return errno(Errno::NotFound);
     };
@@ -144,7 +140,7 @@ pub(super) fn sys_readdir(ptr: u64, len: u64, index: u64, cs: u64) -> u64 {
     }
 
     let mut name = [0u8; 256];
-    let Some((name_len, is_dir)) = crate::fs::child_name(dir, index as usize, &mut name) else {
+    let Some((name_len, is_dir)) = crate::fs::child_name(path, index as usize, &mut name) else {
         return 0;
     };
     if name_len > len as usize {

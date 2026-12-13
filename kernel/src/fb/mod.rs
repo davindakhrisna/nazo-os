@@ -65,80 +65,55 @@ pub fn init() {
         });
     }
 
-    let (probe, cleared) = with_console(|screen| {
+    with_console(|screen| {
         screen.clear_screen();
-        for byte in b"probe ansi" {
-            screen.put_char(*byte);
-        }
-        screen.flush();
-        let probe = screen.count_pixels();
-        for byte in b"\x1b[2J" {
-            screen.put_char(*byte);
-        }
-        screen.flush();
-        (probe, screen.count_pixels())
-    })
-    .unwrap_or((0, 0));
+        let logo_scale = (scale * 2).clamp(2, 4);
+        let logo_w = crate::logo::WIDTH as u64 * logo_scale;
+        let logo_h = crate::logo::HEIGHT as u64 * logo_scale;
+        let fits_logo =
+            info.width >= logo_w && info.height >= logo_h + screen.cell_h().saturating_mul(5);
 
-    let splash = with_console(|screen| {
-        screen.clear_screen();
+        let text_top = if fits_logo {
+            let lx = (info.width - logo_w) / 2;
+            let ly = (info.height / 3).saturating_sub(logo_h / 2);
+            screen.draw_logo(lx, ly, logo_scale);
+            ly + logo_h + screen.cell_h()
+        } else {
+            screen.cell_h() * (screen.rows / 3)
+        };
+
+        screen.y = (text_top / screen.cell_h()) * screen.cell_h();
         let title = "nazo-os";
-        screen.y = screen.cell_h() * (screen.rows / 3);
-        let title_width = title.len() as u64 * screen.cell_w();
-        screen.x = screen.snap_x(info.width.saturating_sub(title_width) / 2);
+        let title_w = title.len() as u64 * screen.cell_w();
+        screen.x = screen.snap_x(info.width.saturating_sub(title_w) / 2);
         for byte in title.bytes() {
             screen.put_char(byte);
         }
         screen.put_char(b'\n');
-        screen.put_char(b'\n');
-        let version = "v0.1.0";
-        let version_width = version.len() as u64 * screen.cell_w();
-        screen.x = screen.snap_x(info.width.saturating_sub(version_width) / 2);
+        let version = concat!("v", env!("CARGO_PKG_VERSION"));
+        let ver_w = version.len() as u64 * screen.cell_w();
+        screen.x = screen.snap_x(info.width.saturating_sub(ver_w) / 2);
         for byte in version.bytes() {
             screen.put_char(byte);
         }
         screen.put_char(b'\n');
-        screen.flush();
-        screen.count_pixels()
-    })
-    .unwrap_or(0);
-
-    let before = with_console(|screen| screen.count_pixels()).unwrap_or(0);
-    put_byte(b'#');
-    let after = with_console(|screen| screen.count_pixels()).unwrap_or(0);
-    write_bytes(b"\x08 \x08");
-
-    crate::println!("fb: uji ANSI 2J {} -> {} piksel", probe, cleared);
-    crate::println!(
-        "fb: konsol {}x{} {}x{} karakter (skala {}), splash {} piksel, mode {}",
-        info.width,
-        info.height,
-        info.width / (font::WIDTH as u64 * scale),
-        info.height / (font::HEIGHT as u64 * scale),
-        scale,
-        splash,
-        "teks"
-    );
-    crate::println!(
-        "fb: self-check kebocoran {} piksel",
-        after.saturating_sub(before)
-    );
-    with_console(|screen| {
         screen.cursor_visible = true;
         screen.flush();
     });
+
+    crate::println!(
+        "fb: konsol {}x{} ({}x{} sel, skala {})",
+        info.width,
+        info.height,
+        cols,
+        rows,
+        scale,
+    );
 }
 
 pub fn clear() {
     with_console(|screen| {
         screen.clear_screen();
-        screen.flush();
-    });
-}
-
-pub fn put_byte(byte: u8) {
-    with_console(|screen| {
-        screen.put_char(byte);
         screen.flush();
     });
 }

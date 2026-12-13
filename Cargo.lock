@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "kernel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "limine",
  "shared",
@@ -18,11 +18,11 @@ checksum = "29363c0f37e66e18575fadf7141c56ee7ea04ae5fecbeb25eff303f77af203a9"
 
 [[package]]
 name = "shared"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "user"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "shared",
 ]

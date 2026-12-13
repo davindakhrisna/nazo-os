@@ -1,5 +1,3 @@
-//! Aplikasi `cat` - menampilkan isi file atau stdin ke stdout.
-
 #![no_std]
 #![no_main]
 
