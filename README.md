@@ -41,29 +41,3 @@ scripts/  run.sh, run.ps1, iso.sh
 
 Satu aturan: kernel tidak pernah link kode user, dan program user hanya bicara
 ke kernel lewat syscall.
-
-## Catatan rilis terbaru
-
-- **Framebuffer**: konsol menyimpan grid teks + shadow dan hanya menggambar sel
-  yang berubah. Repaint layar penuh 1080p ~7 ms; sebelumnya tiap frame/keystroke
-  bisa ratusan ms sampai lebih dari 1 detik. `ESC[2J` dan scroll tidak lagi
-  menyalin 8 MB setiap kali.
-- **Timer**: tick APIC dikalibrasi ke PIT saat boot. Sebelumnya timer berjalan
-  ~6x terlalu cepat di QEMU, jadi `sleep()`, `uptime`, dan tick scheduler
-  meleset. Perilaku ini sengaja berubah: snake sekarang ~6-7 fps sesuai desain
-  150 ms/step, bukan puluhan fps.
-- **ATA**: timeout baca/tulis/flush memakai deadline PM timer ACPI, bukan
-  jumlah putaran tetap, supaya tidak flaky saat host lambat.
-- **User space**: help editor (ESC h) menunggu tombol, `calc` punya help, dan
-  `tui::parse_key` menerima kode tombol kernel (`0x80`-`0x83`).
-
-## Batasan
-
-- Satu layar teks (maksimal 256x100 sel); warna/SGR belum diimplementasikan.
-- SMP belum ada; jaringan masih minimal (ARP/IP/UDP di atas e1000).
-
-## CI
-
-`.github/workflows/ci.yml` menjalankan `cargo test -p shared`, fmt, clippy, dan
-smoke boot 2x di QEMU. `.github/workflows/iso.yml` membangun ISO, boot ISO,
-lalu memperbarui prerelease `experimental` setiap push ke `main`.
