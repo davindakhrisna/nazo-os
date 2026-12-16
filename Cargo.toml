@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["shared", "kernel", "user"]
-default-members = ["shared"]
+members = ["syscall-interface", "boot-and-cpu", "user-runtime"]
+default-members = ["syscall-interface"]
 
 [workspace.package]
 version = "0.1.1"

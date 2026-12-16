@@ -5,13 +5,11 @@ tanpa `std`. Boot lewat UEFI + [Limine](https://limine-bootloader.org/).
 
 ## Status
 
-- Kernel: GDT/IDT, paging per-proses, heap, APIC/ACPI, timer APIC (dikalibrasi
-  ke PIT), task scheduler, syscall `int 0x80`, ELF loader, ATA PIO, ramfs
-  persisten, e1000, keyboard PS/2.
+- Kernel: GDT/IDT, paging 4-level per-proses, timer PIT, task scheduler,
+  semaphore, syscall `int 0x80`, ELF loader, RAM filesystem, keyboard PS/2.
 - Konsol teks di framebuffer (grid + shadow, hanya sel berubah yang digambar),
   serial tetap sumber kebenaran untuk debug.
-- User space: `sh`, coreutils (`ls`, `cat`, `cp`, `mv`, `rm`, ...),
-  `htop`, `sysinfo`, `editor`, `snake`, `calc`, `selftest`.
+- User space: `init`, `sh`, coreutils (`ls`, `cat`), `selftest`.
 
 ## Butuh
 
@@ -32,11 +30,14 @@ Variabel: `RELEASE=0` (build debug), `QEMU_ARGS`, `LIMINE_DIR`, `OVMF_CODE`.
 ## Struktur
 
 ```text
-shared/   nomor syscall + Errno
-kernel/   Ring 0: boot, cpu, mem, task, syscall, fs, disk, net, fb
-user/     Ring 3: system library + program
-boot/     limine.conf
-scripts/  run.sh, run.ps1, iso.sh
+boot-and-cpu/               Ring 0: main.rs, boot.rs, cpu/ (GDT, IDT, IRQ, exception, timer)
+kernel-services/            Ring 0: mem/, fs/, elf/, task/, sem.rs
+console-and-input/          Ring 0: console.rs, keyboard.rs, fb/, font.rs, logo.rs
+syscall-interface/          ABI & syscall: lib.rs (shared), mod.rs, fs.rs, process.rs, path.rs, system.rs, syscall.rs
+user-runtime/               Ring 3: lib.rs, api.rs, heap.rs, io.rs, output.rs, start.rs, bin/ (init, sh, ls, cat, selftest)
+boot/                       limine.conf
+notes/                      Materi teori & praktek
+scripts/                    run.sh, run.ps1, iso.sh
 ```
 
 Satu aturan: kernel tidak pernah link kode user, dan program user hanya bicara

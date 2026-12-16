@@ -6,8 +6,8 @@ Di prompt `nazo> `:
 mem
 selftest
 ```
-- `mem` memanggil `SYS_MEMINFO` (`usage_kib()` di `kernel/src/mem/mod.rs`) dan menampilkan frame fisik `total`, `used`, dan `free` dalam KiB.
-- `selftest: ok heap` menguji alokasi `Vec` di user space lewat `SYS_BRK` (`sys_brk()` di `kernel/src/syscall/process.rs`) dan allocator `user/src/heap.rs`.
+- `mem` memanggil `SYS_MEMINFO` (`usage_kib()` di `kernel-services/mem/mod.rs`) dan menampilkan frame fisik `total`, `used`, dan `free` dalam KiB.
+- `selftest: ok heap` menguji alokasi `Vec` di user space lewat `SYS_BRK` (`sys_brk()` di `syscall-interface/process.rs`) dan allocator `user-runtime/heap.rs`.
 
 ## 2. Cek Paging & TLB di Log Serial
 Jalankan `./scripts/run.sh smoke` lalu buka `smoke.log`:
