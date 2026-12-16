@@ -1,0 +1,12 @@
+[package]
+name = "kernel"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "kernel"
+path = "main.rs"
+
+[dependencies]
+limine = "0.6.5"
+shared = { path = "../syscall-interface" }

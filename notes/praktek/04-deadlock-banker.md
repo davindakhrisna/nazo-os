@@ -4,7 +4,7 @@ Di prompt `nazo> `:
 ```text
 banker
 ```
-Perintah ini menjalankan `run_banker()` di `user/src/bin/sh.rs` dengan 3 proses dan 3 tipe resource (`Allocation` dan `Max`):
+Perintah ini menjalankan `run_banker()` di `user-runtime/bin/sh.rs` dengan 3 proses dan 3 tipe resource (`Allocation` dan `Max`):
 
 - **Kasus 1 (`Available = [3, 3, 2]`)**:
   - `is_safe_state()` mencari urutan proses yang `Need <= Work` -> menampilkan `SAFE seq P...`.

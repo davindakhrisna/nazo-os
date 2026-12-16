@@ -1,6 +1,6 @@
 # Penjadwalan CPU
 
-Diimplementasikan di `pick_next()` dan `on_timer_tick()` pada `kernel/src/task/scheduler.rs` (`SchedPolicy`):
+Diimplementasikan di `pick_next()` dan `on_timer_tick()` pada `kernel-services/task/scheduler.rs` (`SchedPolicy`):
 
 ## Bag-1: Algoritma Dasar
 - **RR (Round-Robin)**: gilir task `Ready` melingkar setiap timer tick (`100 Hz`) — adil dan responsif.

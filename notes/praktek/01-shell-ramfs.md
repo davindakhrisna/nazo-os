@@ -18,5 +18,5 @@ cat /tmp/tes.txt
 rm /tmp/tes.txt
 rm /tmp
 ```
-- File & folder berada di RAM (`kernel/src/fs/mod.rs`, `NODE_MAX = 16`, `DATA_MAX = 4096`).
+- File & folder berada di RAM (`kernel-services/fs/mod.rs`, `NODE_MAX = 16`, `DATA_MAX = 4096`).
 - Binary program (`/sh`, `/ls`, `/cat`, `/init`, `/selftest`) dibaca dari Limine boot modules (`boot::modules()`).

@@ -1,6 +1,6 @@
 # Praktek 6: Penjadwalan CPU
 
-Di prompt `nazo> `, ubah algoritma scheduler secara langsung lewat syscall `SYS_SCHED_POLICY` (`pick_next()` di `kernel/src/task/scheduler.rs`):
+Di prompt `nazo> `, ubah algoritma scheduler secara langsung lewat syscall `SYS_SCHED_POLICY` (`pick_next()` di `kernel-services/task/scheduler.rs`):
 
 ```text
 sched fcfs

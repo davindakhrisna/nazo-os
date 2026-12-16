@@ -1,0 +1,31 @@
+[package]
+name = "user"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "user"
+path = "lib.rs"
+
+[[bin]]
+name = "cat"
+path = "bin/cat.rs"
+
+[[bin]]
+name = "init"
+path = "bin/init.rs"
+
+[[bin]]
+name = "ls"
+path = "bin/ls.rs"
+
+[[bin]]
+name = "selftest"
+path = "bin/selftest.rs"
+
+[[bin]]
+name = "sh"
+path = "bin/sh.rs"
+
+[dependencies]
+shared = { path = "../syscall-interface" }
